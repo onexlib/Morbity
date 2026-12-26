@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo.png" alt="Morbity icon" width="128">
+<img src="assets/logo.png" alt="Morbity icon" width="96">
 
 # MorbityLibrary
 
@@ -37,6 +37,11 @@ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/onexl
 | `latest.lua` | Latest library build |
 | `docs.md` | API reference |
 | `assets/` | Preview images |
+
+## Credits
+
+- Icon and background image: Moondeity (but changed)
+- Default interface (inspired by): Kron
 
 ---
 
