@@ -15,7 +15,7 @@ local CONFIG = {
     BgAssetID = "rbxassetid://120009664416253",
     BgColor = Color3.fromRGB(229, 255, 176),
 }
-local NonServer = true
+local NonServer = false
 local _Icons = { ["Icon"] = CONFIG.IconAssetID }
 local TAB_ICONS = {}
 
@@ -149,12 +149,11 @@ local fs = {
 local fsOk = fs.write and fs.read and fs.isfile and fs.isfolder and fs.mk and fs.list and fs.del and true or false
 local genv = (getgenv and getgenv()) or _G
 
--- NonServer (объявлен выше): true: файлы из #/Morbity, false: сервер
 local SERVER = "https://raw.githubusercontent.com/onexlib/Morbity/main"
 local URL = {
     Module = SERVER .. "/modules/", -- + name/version
     Library = SERVER .. "/library/latest.lua",
-    Esp = SERVER .. "/esp.lua", -- проверь: замени на свою ссылку
+    Esp = SERVER .. "/esp.lua",
 }
 
 local function fetch(path, url)
@@ -173,7 +172,7 @@ end
 
 genv.__morModule = function(name, ver)
     local tail = name .. "/" .. ver
-    return fetch("#/Morbity/nonObfuscated-modules/" .. tail, URL.Module .. tail)
+    return fetch("#/Morbity/modules/" .. tail, URL.Module .. tail)
 end
 genv.__morWModule = function(name, ver)
     local tail = name .. "/" .. ver
@@ -507,7 +506,7 @@ local function runKeyGate(lib)
 	local saved = savedKey()
 
 	ui = lib:CreateKeyWindow({
-		SavedKeyPath = keyPath(), -- или "Oxygen/key.txt", если хранишь ключ там
+		SavedKeyPath = keyPath(),
 		Default = saved,
 		ValidateSavedKey = function(key)
 			local ok, tier = checkKey(key)
