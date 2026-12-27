@@ -179,8 +179,8 @@ genv.__morWModule = function(name, ver)
     return fetch("#/Morbity/wmodules/" .. tail, SERVER .. "/wmodules/" .. tail)
 end
 
-local OXY = {
-    Path = genv.FlowedOxygenPath or "#/Morbity/lib.lua",
+local BITY = {
+    Path = 'https://raw.githubusercontent.com/onexlib/Morbity/main/library/latest.lua' or "#/Morbity/lib.lua",
     Scale = 0.95,
     GuiName = "v2",
 }
@@ -2083,7 +2083,7 @@ genv.Morbity = {
     IsWindowOpened = isWindowOpened,
 }
 
-local function loadOxygen()
+local function loadMorbityLib()
     if not loadstr then error("executor has no loadstring", 0) end
     local fn, e = loadstr(fetch(OXY.Path, URL.Library), "=MorbityLibrary")
     if not fn then error("MorbityLibrary compile error: " .. tostring(e), 0) end
@@ -2184,7 +2184,7 @@ end
 local function boot()
     ensureDirs()
     migrateLegacy()
-    local okLib, lib = try("Boot", loadOxygen)
+    local okLib, lib = try("Boot", loadMorbityLib)
     if not okLib then
         warn("[ Morbity ] cannot start the UI: " .. tostring(lib))
         return
