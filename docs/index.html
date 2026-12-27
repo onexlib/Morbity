@@ -6,7 +6,8 @@ const GAMES = [
   ["Untitled Tag Game","14044547200","UntitledTagGame"],["Kat Infection","116800853527473","KatInfection"],
   ["Defusal","79393329652220","Defusal"],["Work at pizza place","192800","WorkAtPizzaPlace"],
   ["ZeroLine","132631375778013","ZeroLine"],["Zombie Attack","1240123653","ZombieAttack"],
-  ["Bitcoin Miner","2629642516","BitcoinMiner"],["Unnamed Shooter","17887390746","UnnamedShooter"]
+  ["Bitcoin Miner","2629642516","BitcoinMiner"],["Unnamed Shooter","17887390746","UnnamedShooter"],
+  ["Lumber Tycoon 2","13822889","LumberTycoon2"],
 ];
 const $=t=>document.getElementById(t);function route(){const t=location.hash.slice(1),e=["hub","library","emswa"].includes(t)?t:"hub";document.querySelectorAll(".page").forEach((t=>t.classList.toggle("active",t.id===e))),document.querySelectorAll(".tab").forEach((t=>t.classList.toggle("active",t.hash==="#"+e))),window.scrollTo(0,0)}addEventListener("hashchange",route),route(),LIBRARY_URL&&($("libLink").href=LIBRARY_URL),$("hubLoader").textContent=LOAD,$("docsLoader").textContent=LOAD_DOCS,$("games").innerHTML=GAMES.map((([t,e,a])=>`<article class="game"><img src="assets/games/${a}.webp" alt="" loading="lazy" onerror="this.remove()"><div>${t}<small>${e}</small></div></article>`)).join("");const COUNTER={base:"https://imps.red/@preview",params:{theme:"rule34",padding:1,align:"center",scale:2,darkmode:0}};(()=>{const t=String(GAMES.length),e=$("counterImg"),a=$("counterPlain");a.textContent=t,e.onload=()=>{e.hidden=!1,a.hidden=!0},e.onerror=()=>{e.hidden=!0,a.hidden=!1},e.src=`${COUNTER.base}?${new URLSearchParams({...COUNTER.params,num:t})}`})(),document.querySelectorAll("[data-copy]").forEach((t=>{const e=t.textContent;let a;t.onclick=async()=>{const n=$(t.dataset.copy).textContent;try{await navigator.clipboard.writeText(n),t.textContent="Copied"}catch{t.textContent="Select and copy manually"}clearTimeout(a),a=setTimeout((()=>t.textContent=e),2e3)}}));
 </script>
