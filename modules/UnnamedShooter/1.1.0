@@ -1,0 +1,404 @@
+return function(ctx)
+	-- compact-ui: в Compact вкладка остаётся вкладкой, секция = боковой таб, субсекция = секция в табе
+	ctx = (function(base)
+		local win = base.Window
+		if not (win and win._compact) then
+			if not win then warn("[compact-ui] ctx.Window отсутствует, раскладка не меняется") end
+			return base
+		end
+		local main = win._defaultCategory or "Modules"
+		local tabs, sections = {}, {}
+
+        local function sidebar(category, name)
+            local key = category .. "\0" .. name
+        
+            if not tabs[key] then
+                local existing = base.AddTab and base.AddTab(name)
+        
+                if existing then
+                    tabs[key] = existing
+                else
+                    -- Если вкладка уже существует, используем её
+                    -- вместо повторного создания.
+                    local win = base.Window
+                    local found
+        
+                    if win and win.Tabs then
+                        for _, t in ipairs(win.Tabs) do
+                            if t.Name == name then
+                                found = t
+                                break
+                            end
+                        end
+                    end
+        
+                    if found then
+                        tabs[key] = {
+                            Left = found,
+                            Right = found,
+                        }
+                    else
+                        error("[compact-ui] Не удалось получить вкладку: " .. name, 0)
+                    end
+                end
+            end
+        
+            return tabs[key]
+        end
+
+		local function node(resolve, header, rename)
+			return setmetatable({}, { __index = function(self, key)
+				if key == "CollapsingHeader" or key == "SubSection" then
+					return function(_, ...) return header(...) end
+				end
+				local target = resolve(key)
+				local value = target[key]
+				if type(value) ~= "function" then return value end
+				return function(_, first, ...)
+					if rename and key == "Toggle" and first == "Enable" then first = rename end
+					local result = value(target, first, ...)
+					if result == target then return self end
+					return result
+				end
+			end })
+		end
+
+		local column -- колонка Default-вкладки: её заголовки становятся боковыми табами
+
+		local function section(category, title)
+			local key = category .. "\0" .. title
+			if not sections[key] then
+				local tab, count, card = sidebar(category, title), 0, nil
+				sections[key] = node(function(method)
+					if count == 0 then count = 1 end
+					if tab.Left[method] then return tab.Left end
+					card = card or tab.Left:CollapsingHeader(title) -- метод есть только у секции
+					return card
+				end, function(...)
+					local side = (count % 2 == 0) and tab.Left or (tab.Right or tab.Left)
+					count = count + 1
+					return side:CollapsingHeader(...)
+				end, title)
+			end
+			return sections[key]
+		end
+
+		function column(category)
+			return node(function() return sidebar(category, "General").Left end,
+				function(title) return section(category, title) end)
+		end
+
+		local proxy = {
+			AddTab = function(name)
+				win:_category(name) -- порядок вкладок = порядок вызовов AddTab
+				local one = column(name)
+				return { Left = one, Right = one }
+			end,
+		}
+		local shared = column(main)
+		for _, field in ipairs({ "Panel", "Panel1", "Panel2", "Panel3", "Right", "RightCenter" }) do
+			if base[field] then proxy[field] = shared end
+		end
+		return setmetatable(proxy, { __index = base, __newindex = base })
+	end)(ctx)
+	local Players = ctx.Players or game:GetService("Players")
+	local RunService = ctx.RunService or game:GetService("RunService")
+	local UIS = ctx.UserInputService or game:GetService("UserInputService")
+	local RS = game:GetService("ReplicatedStorage")
+	local LocalPlayer = ctx.LocalPlayer or Players.LocalPlayer
+	local F = assert(ctx.Flags, "UnnamedShooter: ctx.Flags is required")
+	local Panel = assert(ctx.Panel, "UnnamedShooter: ctx.Panel is required")
+	local Track = ctx.Track or function(c) return c end
+	local Log = ctx.Log or print
+	local connect = ctx.Connect or function(sig, fn) return Track(sig:Connect(fn)) end
+	local genv = (getgenv and getgenv()) or _G
+
+	-- build-specific names live here (place 17887390746, "Unnamed Shooter")
+	local CONFIG = {
+		ShootRemote = { "Events", "Shoot" },
+		ViewModel = "ViewModel",
+		EquippedValue = "Equipped", -- ObjectValue inside the character
+		ShieldValue = "Shield",     -- BoolValue inside the character
+		Parts = { "Head", "Torso", "HumanoidRootPart" },
+		Accent = Color3.fromRGB(125, 142, 64),
+		HiddenHeadDrop = 1,         -- studs the head is sunk into the torso (Neck.C0 y offset)
+	}
+
+	local function def(k, v) if F[k] == nil then F[k] = v end end
+	def("silent_enable", false)
+	def("silent_fov", 150)
+	def("silent_part", "Head")
+	def("silent_wall", true)
+	def("silent_draw", true)
+	def("spin_enable", false)
+	def("spin_speed", 720)
+	def("aa_enable", false)
+	def("aa_head", true)
+	def("aa_face", true)
+
+	-- resolve remote -------------------------------------------------------
+	local shoot = RS
+	for _, n in ipairs(CONFIG.ShootRemote) do
+		shoot = shoot and shoot:WaitForChild(n, 5)
+	end
+	if not (shoot and shoot:IsA("RemoteEvent")) then
+		error("UnnamedShooter: ReplicatedStorage." .. table.concat(CONFIG.ShootRemote, ".") .. " not found", 0)
+	end
+	for _, fnName in ipairs({ "hookmetamethod", "getnamecallmethod", "checkcaller", "newcclosure" }) do
+		if type((getfenv and getfenv()[fnName]) or _G[fnName]) ~= "function" then
+			error("UnnamedShooter: executor has no " .. fnName, 0)
+		end
+	end
+
+	-- helpers --------------------------------------------------------------
+	local function aliveChar(pl)
+		if pl == LocalPlayer then return nil end
+		local c = pl.Character
+		if not (c and c.Parent) then return nil end
+		local hum = c:FindFirstChildOfClass("Humanoid")
+		if not hum or hum.Health <= 0 then return nil end
+		return c, hum
+	end
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	local function visible(origin, part, char)
+		local ignore = {}
+		for _, i in ipairs({ LocalPlayer.Character, char, workspace.CurrentCamera, workspace:FindFirstChild(CONFIG.ViewModel), workspace:FindFirstChild("Debris") }) do
+			if i then ignore[#ignore + 1] = i end
+		end
+		for _ = 1, 4 do
+			rayParams.FilterDescendantsInstances = ignore
+			local hit = workspace:Raycast(origin, part.Position - origin, rayParams)
+			if not hit then return true end
+			if hit.Instance.Transparency < 0.75 and hit.Instance.CanCollide then return false end
+			ignore[#ignore + 1] = hit.Instance
+		end
+		return false
+	end
+
+	-- silent aim -----------------------------------------------------------
+	local function pickTarget(origin)
+		local cam = workspace.CurrentCamera
+		if not cam then return nil end
+		local center = UIS:GetMouseLocation()
+		local fov = F.silent_fov
+		local best, bestD
+		for _, pl in ipairs(Players:GetPlayers()) do
+			local c = aliveChar(pl)
+			local shield = c and c:FindFirstChild(CONFIG.ShieldValue)
+			if c and not (shield and shield.Value == true) then
+				local part = c:FindFirstChild(F.silent_part) or c:FindFirstChild("Head")
+				if part then
+					local v, on = cam:WorldToViewportPoint(part.Position)
+					if on then
+						local d = (Vector2.new(v.X, v.Y) - center).Magnitude
+						if d <= fov and (not bestD or d < bestD) and (not F.silent_wall or visible(origin, part, c)) then
+							best, bestD = part, d
+						end
+					end
+				end
+			end
+		end
+		return best
+	end
+
+	-- Shoot args: { {part, pos, normal}, ... }, camera CFrame, weapon Model
+	local function rewrite(args)
+		local hits, cf = args[1], args[2]
+		if type(hits) ~= "table" or typeof(cf) ~= "CFrame" then return end
+		local origin = cf.Position
+		local part = pickTarget(origin)
+		if not part then return end
+		local to = origin - part.Position
+		local normal = to.Magnitude > 1e-3 and to.Unit or Vector3.yAxis
+		local h = part.Size / 2
+		local pos = part.Position + normal * math.min(h.X, h.Y, h.Z)
+		local out = {}
+		for i = 1, math.max(#hits, 1) do out[i] = { part, pos, normal } end
+		args[1] = out
+	end
+
+	local HOOK = genv.__ust_silent
+	if not HOOK then
+		HOOK = {}
+		genv.__ust_silent = HOOK
+		local old
+		old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+			if getnamecallmethod() == "FireServer" and self == HOOK.remote and HOOK.fn and not checkcaller() then
+				local args = table.pack(...)
+				pcall(HOOK.fn, args)
+				return old(self, table.unpack(args, 1, args.n))
+			end
+			return old(self, ...)
+		end))
+	end
+	HOOK.remote = shoot
+	HOOK.fn = function(args)
+		if F.silent_enable then rewrite(args) end
+	end
+
+	-- FOV circle -----------------------------------------------------------
+	local circle
+	if type(Drawing) == "table" or type(Drawing) == "userdata" then
+		circle = Drawing.new("Circle")
+		circle.Thickness, circle.NumSides, circle.Filled, circle.Visible = 1, 64, false, false
+		circle.Color = CONFIG.Accent
+	end
+	connect(RunService.RenderStepped, function()
+		if not circle then return end
+		local open = ctx.IsWindowOpened and ctx.IsWindowOpened()
+		circle.Visible = F.silent_enable and F.silent_draw and not open
+		if circle.Visible then
+			circle.Position = UIS:GetMouseLocation()
+			circle.Radius = F.silent_fov
+		end
+	end)
+
+	-- HVH: spin / anti-aim -------------------------------------------------
+	local necks = setmetatable({}, { __mode = "k" }) -- Motor6D -> original C0
+	local rotTouched = {}                            -- Humanoid -> original AutoRotate
+	local yaw = 0
+
+	local function restoreNecks()
+		for neck, c0 in pairs(necks) do
+			if neck.Parent then neck.C0 = c0 end
+			necks[neck] = nil
+		end
+	end
+	local function restoreRotation()
+		for hum, v in pairs(rotTouched) do
+			if hum.Parent then hum.AutoRotate = v end
+			rotTouched[hum] = nil
+		end
+	end
+
+	local function nearestEnemyRoot(from)
+		local best, bestD
+		for _, pl in ipairs(Players:GetPlayers()) do
+			local c = aliveChar(pl)
+			local r = c and c:FindFirstChild("HumanoidRootPart")
+			if r then
+				local d = (r.Position - from).Magnitude
+				if not bestD or d < bestD then best, bestD = r, d end
+			end
+		end
+		return best
+	end
+
+	local function hvhStep(dt)
+		local c = LocalPlayer.Character
+		local hum = c and c:FindFirstChildOfClass("Humanoid")
+		local root = c and c:FindFirstChild("HumanoidRootPart")
+		if not (hum and root) or hum.Health <= 0 then return end
+
+		-- hide head: sink the head into the torso (R6 Neck motor)
+		local torso = c:FindFirstChild("Torso")
+		local neck = torso and torso:FindFirstChild("Neck")
+		if neck and neck:IsA("Motor6D") then
+			if F.aa_enable and F.aa_head then
+				local orig = necks[neck]
+				if not orig then orig = neck.C0 necks[neck] = orig end
+				neck.C0 = CFrame.new(orig.Position - Vector3.new(0, CONFIG.HiddenHeadDrop, 0)) * orig.Rotation
+			elseif necks[neck] then
+				neck.C0 = necks[neck]
+				necks[neck] = nil
+			end
+		end
+
+		-- yaw control: spin wins over face-away
+		local spin = F.spin_enable
+		local face = F.aa_enable and F.aa_face
+		if spin or face then
+			if rotTouched[hum] == nil then rotTouched[hum] = hum.AutoRotate end
+			hum.AutoRotate = false
+			if spin then
+				yaw = (yaw + math.rad(F.spin_speed) * dt) % (math.pi * 2)
+				root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, yaw, 0)
+			else
+				local enemy = nearestEnemyRoot(root.Position)
+				if enemy then
+					local d = root.Position - enemy.Position
+					local flat = Vector3.new(d.X, 0, d.Z)
+					if flat.Magnitude > 0.1 then
+						root.CFrame = CFrame.lookAt(root.Position, root.Position + flat)
+					end
+				end
+			end
+		else
+			restoreRotation()
+		end
+	end
+	connect(RunService.Heartbeat, hvhStep)
+
+	-- ESP (shared ESP lib, adapted: R6 / FFA / weapon + shield in label) ------
+	local esp, ownEsp = ctx.ESP, false
+	if not esp and ctx.ESPLib then
+		esp, ownEsp = ctx.ESPLib.new({ Flags = F }), true
+		esp:Start()
+	end
+	local espModels = {}
+	if esp then
+		esp:SetPlayers(false) -- targets are added per player below so the label can carry weapon/shield
+		esp:BuildUI(Panel)
+
+		local function label(pl)
+			local c = pl.Character
+			local name = pl.DisplayName ~= "" and pl.DisplayName or pl.Name
+			local eq = c and c:FindFirstChild(CONFIG.EquippedValue)
+			local wep = eq and eq.Value and tostring(eq.Value)
+			local sh = c and c:FindFirstChild(CONFIG.ShieldValue)
+			return name .. (wep and (" [" .. wep .. "]") or "") .. ((sh and sh.Value == true) and " (shield)" or "")
+		end
+		local function addChar(pl, c)
+			if not c then return end
+			espModels[c] = true
+			esp:Add(c, { name = function() return label(pl) end })
+		end
+		local function addPlayer(pl)
+			if pl == LocalPlayer then return end
+			addChar(pl, pl.Character)
+			connect(pl.CharacterAdded, function(c) addChar(pl, c) end)
+		end
+		for _, pl in ipairs(Players:GetPlayers()) do addPlayer(pl) end
+		connect(Players.PlayerAdded, addPlayer)
+		connect(Players.PlayerRemoving, function(pl)
+			if pl.Character then esp:Remove(pl.Character) espModels[pl.Character] = nil end
+		end)
+	else
+		Log("ESP library is unavailable, ESP tab is empty")
+	end
+
+	local AimTab = assert(ctx.AddTab and ctx.AddTab("Aim"), "UnnamedShooter: Aim tab is required")
+	local MiscTab = assert(ctx.AddTab and ctx.AddTab("Misc"), "UnnamedShooter: Misc tab is required")
+
+	local silent = AimTab.Left:CollapsingHeader("Silent")
+	silent:Toggle("Enable", "silent_enable", nil, F.silent_enable)
+	silent:Slider("FOV", "silent_fov", 10, 1000, 0, F.silent_fov)
+	silent:Dropdown("Part", "silent_part", CONFIG.Parts, { byName = true, default = F.silent_part })
+	silent:Toggle("Wall check", "silent_wall", nil, F.silent_wall)
+	silent:Toggle("Draw FOV", "silent_draw", nil, F.silent_draw)
+
+	local hvh = MiscTab.Left:CollapsingHeader("HVH")
+	local spin = hvh:SubSection("Spin")
+	spin:Toggle("Enable", "spin_enable", nil, F.spin_enable)
+	spin:Slider("Speed", "spin_speed", 30, 3600, 0, F.spin_speed)
+	local aa = hvh:ToggleDropdown("Anti-aim", "aa_enable", F.aa_enable)
+	aa:Toggle("Hide head", "aa_head", nil, F.aa_head)
+	aa:Toggle("Face away from enemy", "aa_face", nil, F.aa_face)
+
+	local api = {}
+	function api.destroy()
+		HOOK.fn = nil
+		restoreNecks()
+		restoreRotation()
+		if circle then pcall(function() circle:Remove() end) circle = nil end
+		if esp then
+			for m in pairs(espModels) do esp:Remove(m) end
+			table.clear(espModels)
+			esp:SetPlayers(true)
+			if ownEsp then esp:Destroy() end
+		end
+	end
+	return api
+end

@@ -1,0 +1,1008 @@
+return function(ctx)
+	-- compact-ui: в Compact вкладка остаётся вкладкой, секция = боковой таб, субсекция = секция в табе
+	ctx = (function(base)
+		local win = base.Window
+		if not (win and win._compact) then
+			if not win then warn("[compact-ui] ctx.Window отсутствует, раскладка не меняется") end
+			return base
+		end
+		local main = win._defaultCategory or "Modules"
+		local tabs, sections = {}, {}
+
+		local function sidebar(category, name)
+			local key = category .. "\0" .. name
+			if not tabs[key] then
+				local previous = win._defaultCategory
+				win._defaultCategory = category -- Compact AddTab берёт категорию отсюда
+				local ok, result = pcall(base.AddTab, name)
+				win._defaultCategory = previous
+				if not ok then error(result, 0) end
+				tabs[key] = assert(result, "[compact-ui] AddTab вернул nil: " .. name)
+			end
+			return tabs[key]
+		end
+
+		local function node(resolve, header, rename)
+			return setmetatable({}, { __index = function(self, key)
+				if key == "CollapsingHeader" or key == "SubSection" then
+					return function(_, ...) return header(...) end
+				end
+				local target = resolve(key)
+				local value = target[key]
+				if type(value) ~= "function" then return value end
+				return function(_, first, ...)
+					if rename and key == "Toggle" and first == "Enable" then first = rename end
+					local result = value(target, first, ...)
+					if result == target then return self end
+					return result
+				end
+			end })
+		end
+
+		local column -- колонка Default-вкладки: её заголовки становятся боковыми табами
+
+		local function section(category, title)
+			local key = category .. "\0" .. title
+			if not sections[key] then
+				local tab, count, card = sidebar(category, title), 0, nil
+				sections[key] = node(function(method)
+					if count == 0 then count = 1 end
+					if tab.Left[method] then return tab.Left end
+					card = card or tab.Left:CollapsingHeader(title) -- метод есть только у секции
+					return card
+				end, function(...)
+					local side = (count % 2 == 0) and tab.Left or (tab.Right or tab.Left)
+					count = count + 1
+					return side:CollapsingHeader(...)
+				end, title)
+			end
+			return sections[key]
+		end
+
+		function column(category)
+			return node(function() return sidebar(category, "General").Left end,
+				function(title) return section(category, title) end)
+		end
+
+		local proxy = {
+			AddTab = function(name)
+				win:_category(name) -- порядок вкладок = порядок вызовов AddTab
+				local one = column(name)
+				return { Left = one, Right = one }
+			end,
+		}
+		local shared = column(main)
+		for _, field in ipairs({ "Panel", "Panel1", "Panel2", "Panel3", "Right", "RightCenter" }) do
+			if base[field] then proxy[field] = shared end
+		end
+		return setmetatable(proxy, { __index = base, __newindex = base })
+	end)(ctx)
+	local Players = ctx.Players or game:GetService("Players")
+	local RunService = ctx.RunService or game:GetService("RunService")
+	local UIS = ctx.UserInputService or game:GetService("UserInputService")
+	local RS = game:GetService("ReplicatedStorage")
+	local Workspace = game:GetService("Workspace")
+	local Lighting = game:GetService("Lighting")
+	local LocalPlayer = ctx.LocalPlayer or Players.LocalPlayer
+	local Panel = assert(ctx.Panel, "flowed.cats Panel is required")
+	local PanelR = ctx.Right or Panel
+	local VisualsTab = assert(ctx.AddTab and ctx.AddTab("Visuals"), "Kat Infection: Visuals tab is required")
+	local MovementTab = assert(ctx.AddTab and ctx.AddTab("Movement"), "Kat Infection: Movement tab is required")
+	local WorldTab = assert(ctx.AddTab and ctx.AddTab("World"), "Kat Infection: World tab is required")
+	local VisualsL, VisualsR = VisualsTab.Left, VisualsTab.Right
+	local MoveL, MoveR = MovementTab.Left, MovementTab.Right
+	local WorldL, WorldR = WorldTab.Left, WorldTab.Right
+	local F = assert(ctx.Flags, "flowed.cats Flags are required")
+	local Track = ctx.Track or function(c) return c end
+	local connect = ctx.Connect or function(sig, fn) return Track(sig:Connect(fn)) end
+	local safe = ctx.Safe or function(fn) return fn end
+	local Log = ctx.Log or print
+	local Remotes = RS:FindFirstChild("Remotes")
+	local PlayerRemotes = Remotes and Remotes:FindFirstChild("Player")
+	local Modules = RS:FindFirstChild("Modules")
+	local GlobalsMod = Modules and Modules:FindFirstChild("Globals")
+	local ValueMod = Modules and Modules:FindFirstChild("ValueModule")
+	local Map = Workspace:FindFirstChild("Map")
+	local LiveFolder = Map and Map:FindFirstChild("Live")
+	local ZonesFolder = Map and Map:FindFirstChild("Zones")
+	local InterFolder = Map and Map:FindFirstChild("Interactable")
+	local ObjectsFolder = Map and Map:FindFirstChild("Objects")
+	local problems = {}
+	if not PlayerRemotes then problems[#problems + 1] = "missing ReplicatedStorage.Remotes.Player" end
+	if not GlobalsMod then problems[#problems + 1] = "missing ReplicatedStorage.Modules.Globals" end
+	if not LiveFolder then problems[#problems + 1] = "missing Workspace.Map.Live" end
+	if not InterFolder then problems[#problems + 1] = "missing Workspace.Map.Interactable" end
+	if #problems > 0 then error("Kat Infection module: build mismatch -> " .. table.concat(problems, "; "), 0) end
+	local Globals = require(GlobalsMod)
+	local ValueModule = ValueMod and require(ValueMod) or nil
+	local FishMinigame = PlayerRemotes:FindFirstChild("Fishing") and PlayerRemotes.Fishing:FindFirstChild("Minigame")
+	local GrabUI = PlayerRemotes:FindFirstChild("GrabUI")
+	local EscapeIncrement = PlayerRemotes:FindFirstChild("EscapeIncrement")
+	local FinisherRemote = PlayerRemotes:FindFirstChild("Finisher")
+	local RagdollRemote = PlayerRemotes:FindFirstChild("Ragdoll")
+	local function normAnimId(id)
+		if type(id) ~= "string" then return "" end
+		return id:match("%d+") or id
+	end
+	local ATTACK_ANIMS = {
+		["90875559819622"] = true,
+		["92418632922062"] = true,
+		["99719065949298"] = true,
+	}
+	local IGNORE_ANIMS = {
+		["113593210050204"] = true,
+		["137110526828056"] = true,
+		["130437184507086"] = true,
+		["116780078187730"] = true,
+		["73343502738507"]  = true,
+		["106433099770991"] = true,
+		["119799278827019"] = true,
+		["90733631389121"]  = true,
+		["119577936904666"] = true,
+		["83298053860705"]  = true,
+		["81501982033890"]  = true,
+		["180435571"] = true, ["180435792"] = true, ["180426354"] = true,
+		["125750702"] = true, ["180436334"] = true, ["182393478"] = true,
+		["180436148"] = true, ["178130996"] = true,
+	}
+	pcall(function()
+		local emFolder = Modules.SIModule.Emote.Emotes
+		for _, m in ipairs(emFolder:GetChildren()) do
+			local ok, d = pcall(require, m)
+			if ok and type(d) == "table" and type(d.AnimationId) == "string" then
+				IGNORE_ANIMS[normAnimId(d.AnimationId)] = true
+			end
+		end
+	end)
+	local WEAPON_ORDER = {
+		"Saw-76", "Axe", "Chainsaw", "Pipe", "Combat Knife", "Sledgehammer",
+		"Machete", "Shovel", "Knife", "Wooden Bat", "Water Trident", "Grab", "Fists",
+	}
+	local running = false
+	local destroyed = false
+	local ownConns = {}
+	local function own(c) ownConns[#ownConns + 1] = c return c end
+	local function getChar() return LocalPlayer.Character end
+	local function getRoot(c) c = c or getChar() return c and c:FindFirstChild("HumanoidRootPart") end
+	local function getHum(c) c = c or getChar() return c and c:FindFirstChildOfClass("Humanoid") end
+	local function getValues(c) c = c or getChar() return c and c:FindFirstChild("Values") end
+	local function isInfectedChar(c)
+		local v = getValues(c)
+		local b = v and v:FindFirstChild("isInfected")
+		if b then return b.Value == true end
+		local p = Players:GetPlayerFromCharacter(c)
+		return p and p.Team and p.Team.Name == "Infected" or false
+	end
+	local function inSafezoneChar(c)
+		local v = getValues(c)
+		local b = v and v:FindFirstChild("inSafezone")
+		return b and b.Value == true or false
+	end
+	local function hasForcefield(c)
+		local v = getValues(c)
+		return v and v:FindFirstChild("Forcefield") ~= nil or false
+	end
+	local function infectPct(c)
+		local v = getValues(c)
+		local n = v and v:FindFirstChild("infect")
+		return n and tonumber(n.Value) or 0
+	end
+	local function getBestTarget(maxDist)
+		local myChar = getChar()
+		local myRoot = getRoot(myChar)
+		if not (myChar and myRoot) then return nil end
+		local myInf = isInfectedChar(myChar)
+		local mySz = inSafezoneChar(myChar)
+		local cam = Workspace.CurrentCamera
+		local vpCenter = cam and (cam.ViewportSize * 0.5) or Vector2.new()
+		local mode = F.ki_target_mode or 0
+		local bestChar, bestRoot, bestScore = nil, nil, math.huge
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= LocalPlayer then
+				local c = p.Character
+				local r = getRoot(c)
+				local h = getHum(c)
+				if c and c.Parent and r and h and h.Health > 0 and isInfectedChar(c) ~= myInf then
+					if (not F.ki_safezone_check or inSafezoneChar(c) == mySz) and (not F.ki_ignore_ff or not hasForcefield(c)) then
+						local dist = (r.Position - myRoot.Position).Magnitude
+						if dist <= maxDist then
+							local score = dist
+							if mode == 1 then
+								score = myInf and (100 - infectPct(c)) or h.Health
+								score = score * 1000 + dist
+							elseif mode == 2 and cam then
+								local sp, vis = cam:WorldToViewportPoint(r.Position)
+								score = vis and (Vector2.new(sp.X, sp.Y) - vpCenter).Magnitude or (1e6 + dist)
+							end
+							if score < bestScore then
+								bestChar, bestRoot, bestScore = c, r, score
+							end
+						end
+					end
+				end
+			end
+		end
+		return bestChar, bestRoot, bestScore
+	end
+	local function tpTo(cf)
+		local c = getChar()
+		local r = getRoot(c)
+		if not (c and r) then return end
+		local mb = c:FindFirstChild("MapBoundsController")
+		local was = mb and mb.Disabled
+		if mb and mb:IsA("LocalScript") then mb.Disabled = true end
+		r.AssemblyLinearVelocity = Vector3.zero
+		r.CFrame = cf
+		if mb and mb:IsA("LocalScript") and not F.ki_nobounds then
+			task.delay(0.35, function()
+				if mb.Parent and not F.ki_nobounds then mb.Disabled = was end
+			end)
+		end
+	end
+	local origClientCF = {}
+	local activeHookFn = {}
+	local function makeClientCFHook(rf, char)
+		return function(part, ping)
+			if running and F.ki_hitbox and char == getChar() then
+				local _, tRoot = getBestTarget(F.ki_hitbox_range or 30)
+				if tRoot then
+					if not F.ki_no_ping_stun and ping and ping * 2 <= 10 and ValueModule then
+						pcall(ValueModule.create, char, "Stun", ping * 2)
+					end
+					return { tRoot.CFrame, Vector3.zero }
+				end
+			end
+			if running and F.ki_no_ping_stun and char == getChar() then
+				if typeof(part) == "Instance" and part:IsA("BasePart") then
+					return { part.CFrame, part.CFrame.LookVector }
+				end
+			end
+			local orig = origClientCF[rf]
+			if type(orig) == "function" then
+				return orig(part, ping)
+			end
+			if ping and ping * 2 <= 10 and ValueModule and char and char.Parent then
+				pcall(ValueModule.create, char, "Stun", ping * 2)
+			end
+			if typeof(part) == "Instance" and part:IsA("BasePart") then
+				return { part.CFrame, part.CFrame.LookVector }
+			end
+			return nil
+		end
+	end
+	local function ensureClientCFHook(char)
+		if not char then return end
+		local rem = char:FindFirstChild("Remotes")
+		local rf = rem and rem:FindFirstChild("getclientcframe")
+		if not (rf and rf:IsA("RemoteFunction")) then return end
+		local our = activeHookFn[rf]
+		local cur = getcallbackvalue and getcallbackvalue(rf, "OnClientInvoke") or nil
+		if our and cur == our then return end
+		if cur and cur ~= our then
+			origClientCF[rf] = cur
+		end
+		our = makeClientCFHook(rf, char)
+		activeHookFn[rf] = our
+		rf.OnClientInvoke = our
+	end
+	local function restoreClientCFHooks()
+		for rf, our in pairs(activeHookFn) do
+			if rf.Parent then
+				local cur = getcallbackvalue and getcallbackvalue(rf, "OnClientInvoke") or nil
+				if cur == our then
+					local orig = origClientCF[rf]
+					if type(orig) == "function" then
+						rf.OnClientInvoke = orig
+					else
+						rf.OnClientInvoke = function(part, ping)
+							local c = rf.Parent and rf.Parent.Parent
+							if ping and ping * 2 <= 10 and ValueModule and c then
+								pcall(ValueModule.create, c, "Stun", ping * 2)
+							end
+							return { part.CFrame, part.CFrame.LookVector }
+						end
+					end
+				end
+			end
+		end
+		table.clear(activeHookFn)
+		table.clear(origClientCF)
+	end
+	local origFishCb, ourFishCb = nil, nil
+	local function ensureFishHook()
+		if not (FishMinigame and FishMinigame:IsA("RemoteFunction")) then return end
+		local cur = getcallbackvalue and getcallbackvalue(FishMinigame, "OnClientInvoke") or nil
+		if ourFishCb and cur == ourFishCb then return end
+		if cur and cur ~= ourFishCb then origFishCb = cur end
+		ourFishCb = function(...)
+			if running and F.ki_autofish then
+				task.wait(0.6)
+				local c = getChar()
+				local rod = c and c:FindFirstChild("Fishing Rod")
+				local re = rod and rod:FindFirstChild("Remotes") and rod.Remotes:FindFirstChild("ThrowEndClient")
+				if re then pcall(function() re:Fire(true) end) end
+				return true
+			end
+			if type(origFishCb) == "function" then
+				return origFishCb(...)
+			end
+			return false
+		end
+		FishMinigame.OnClientInvoke = ourFishCb
+	end
+	local function restoreFishHook()
+		if FishMinigame and FishMinigame.Parent and ourFishCb then
+			local cur = getcallbackvalue and getcallbackvalue(FishMinigame, "OnClientInvoke") or nil
+			if cur == ourFishCb and type(origFishCb) == "function" then
+				FishMinigame.OnClientInvoke = origFishCb
+			end
+		end
+		ourFishCb = nil
+	end
+	local GlobalOrig = {}
+	local GLOBAL_KEYS = { "WalkSpeed", "SprintSpeed", "SlideCooldown", "SlideForce" }
+	pcall(function()
+		local cur = Globals.list(false, LocalPlayer)
+		for _, k in ipairs(GLOBAL_KEYS) do
+			if cur[k] ~= nil then GlobalOrig[k] = cur[k] end
+		end
+	end)
+	local function setGlobal(k, v)
+		if GlobalOrig[k] == nil then
+			local ok, cur = pcall(Globals.get, k, false, LocalPlayer)
+			if ok and cur ~= nil then GlobalOrig[k] = cur end
+		end
+		pcall(Globals.set, k, v, false, LocalPlayer)
+	end
+	local function restoreGlobal(k)
+		if GlobalOrig[k] ~= nil then
+			pcall(Globals.set, k, GlobalOrig[k], false, LocalPlayer)
+		end
+	end
+	local function syncGlobals()
+		if not running then return end
+		if F.ki_ws_on then setGlobal("WalkSpeed", F.ki_ws or 18) else restoreGlobal("WalkSpeed") end
+		if F.ki_ss_on then setGlobal("SprintSpeed", F.ki_ss or 32) else restoreGlobal("SprintSpeed") end
+		if F.ki_noslidecd then setGlobal("SlideCooldown", 0) else restoreGlobal("SlideCooldown") end
+		if F.ki_sf_on then setGlobal("SlideForce", F.ki_sf or 110) else restoreGlobal("SlideForce") end
+	end
+	local LightOrig = {
+		Brightness = Lighting.Brightness,
+		GlobalShadows = Lighting.GlobalShadows,
+		FogEnd = Lighting.FogEnd,
+		Ambient = Lighting.Ambient,
+		OutdoorAmbient = Lighting.OutdoorAmbient,
+	}
+	local function applyFullbright(on)
+		local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+		local nt = ps and ps:FindFirstChild("Scripts") and ps.Scripts:FindFirstChild("NaturalTime")
+		local custom = nt and nt:FindFirstChild("Custom")
+		if on then
+			if custom then custom.Value = 12 end
+			Lighting.Brightness = 2
+			Lighting.GlobalShadows = false
+			Lighting.FogEnd = 100000
+			Lighting.Ambient = Color3.new(1, 1, 1)
+			Lighting.OutdoorAmbient = Color3.new(1, 1, 1)
+		else
+			if custom then custom.Value = -1 end
+			for k, v in pairs(LightOrig) do pcall(function() Lighting[k] = v end) end
+		end
+	end
+	local function setBoundsDisabled(off)
+		local c = getChar()
+		local mb = c and c:FindFirstChild("MapBoundsController")
+		if mb and mb:IsA("LocalScript") then mb.Disabled = off end
+		local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+		local pmb = ps and ps:FindFirstChild("MapBoundsController")
+		if pmb and pmb:IsA("LocalScript") then pmb.Disabled = off end
+	end
+	local function setShakeDisabled(off)
+		local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+		local cr = ps and ps:FindFirstChild("ClientReciver")
+		if cr and cr:IsA("LocalScript") then cr.Disabled = off end
+	end
+	local function restoreForcefields()
+		local ff = ObjectsFolder and ObjectsFolder:FindFirstChild("Forcefields")
+		if not ff then return end
+		for _, p in ipairs(ff:GetChildren()) do
+			if p:IsA("BasePart") then p.CanTouch = true end
+		end
+	end
+	local savedCam
+	local function restoreCamera()
+		if savedCam then
+			pcall(function()
+				LocalPlayer.CameraMode = savedCam[1]
+				LocalPlayer.CameraMaxZoomDistance = savedCam[2]
+			end)
+			savedCam = nil
+		end
+	end
+	local function pickBestWeapon()
+		local c = getChar()
+		if not c then return nil end
+		local eq = c:FindFirstChildOfClass("Tool")
+		if eq then return eq end
+		local bp = LocalPlayer:FindFirstChild("Backpack")
+		if not bp then return nil end
+		for _, name in ipairs(WEAPON_ORDER) do
+			local t = bp:FindFirstChild(name)
+			if t and t:IsA("Tool") then return t end
+		end
+		return bp:FindFirstChildOfClass("Tool")
+	end
+	local function equipTool(t)
+		local h = getHum()
+		if h and t and t.Parent == LocalPlayer:FindFirstChild("Backpack") then
+			pcall(function() h:EquipTool(t) end)
+		end
+	end
+	local function fireParry()
+		local c = getChar()
+		local r = c and c:FindFirstChild("Remotes") and c.Remotes:FindFirstChild("parry")
+		if r then pcall(function() r:FireServer() end) end
+	end
+	local function fireDropkick()
+		local c = getChar()
+		local r = c and c:FindFirstChild("Remotes") and c.Remotes:FindFirstChild("dropkick")
+		if r then pcall(function() r:FireServer() end) end
+	end
+	local function fireFinisher()
+		if FinisherRemote then pcall(function() FinisherRemote:FireServer() end) end
+	end
+	local function triggerPrompt(pr)
+		if not (pr and pr:IsA("ProximityPrompt")) then return end
+		local oldHold = pr.HoldDuration
+		pr.HoldDuration = 0
+		if fireproximityprompt then
+			pcall(fireproximityprompt, pr)
+		else
+			pcall(function() pr:InputHoldBegin() task.wait(0.05) pr:InputHoldEnd() end)
+		end
+		task.delay(0.1, function()
+			if pr.Parent and not F.ki_instaprompt then pr.HoldDuration = oldHold end
+		end)
+	end
+	local function posOf(x)
+		if not x then return nil end
+		if x:IsA("BasePart") then return x.Position end
+		if x:IsA("Model") then return x:GetPivot().Position end
+		local p = x:FindFirstChildWhichIsA("BasePart", true)
+		return p and p.Position or nil
+	end
+	local function tpInteractable(inst, offset)
+		local p = posOf(inst)
+		if p then tpTo(CFrame.new(p + (offset or Vector3.new(0, 3, 0))))
+		else Log("target not found") end
+	end
+	local function fixBlackout()
+		local bo = InterFolder:FindFirstChild("Blackout")
+		local r = getRoot()
+		if not (bo and r) then return end
+		local saved = r.CFrame
+		local count = 0
+		local pbs = bo:FindFirstChild("PowerBoxes")
+		if pbs then
+			for _, box in ipairs(pbs:GetChildren()) do
+				local pr = box:FindFirstChildWhichIsA("ProximityPrompt", true)
+				if pr and pr.Enabled then
+					local p = posOf(box)
+					if p then
+						tpTo(CFrame.new(p + Vector3.new(0, 2, 0)))
+						task.wait(0.18)
+						triggerPrompt(pr)
+						count += 1
+						task.wait(0.12)
+					end
+				end
+			end
+		end
+		local gen = bo:FindFirstChild("Generator")
+		local gpr = gen and gen:FindFirstChildWhichIsA("ProximityPrompt", true)
+		if gpr and gpr.Enabled then
+			local p = posOf(gen)
+			if p then
+				tpTo(CFrame.new(p + Vector3.new(0, 2, 0)))
+				task.wait(0.18)
+				triggerPrompt(gpr)
+				count += 1
+				task.wait(0.12)
+			end
+		end
+		tpTo(saved)
+		Log(count > 0 and ("Triggered " .. count .. " blackout prompt(s)") or "No active blackout prompts")
+	end
+	local function grabFlashlight()
+		local items = InterFolder:FindFirstChild("Items")
+		local fl = items and items:FindFirstChild("Flashlight")
+		local pr = fl and fl:FindFirstChildWhichIsA("ProximityPrompt", true)
+		local r = getRoot()
+		if not (fl and pr and r) then Log("Flashlight not found") return end
+		local saved = r.CFrame
+		tpTo(CFrame.new(fl.Position + Vector3.new(0, 3, 0)))
+		task.wait(0.18)
+		triggerPrompt(pr)
+		task.wait(0.12)
+		tpTo(saved)
+	end
+	local function tpNearestRole(wantInfected)
+		local myRoot = getRoot()
+		if not myRoot then return end
+		local best, bestD = nil, math.huge
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= LocalPlayer and p.Character then
+				local r = getRoot(p.Character)
+				local h = getHum(p.Character)
+				if r and h and h.Health > 0 and isInfectedChar(p.Character) == wantInfected then
+					local d = (r.Position - myRoot.Position).Magnitude
+					if d < bestD then best, bestD = r, d end
+				end
+			end
+		end
+		if best then tpTo(best.CFrame * CFrame.new(0, 0, 3)) else Log("No matching player found") end
+	end
+	local infoRole = Panel:Info("Role :", "-")
+	local infoZone = Panel:Info("Status :", "-")
+	local hitSec = Panel:CollapsingHeader("Hitbox & Reach", true)
+	hitSec:Toggle("Silent hitbox redirect", "ki_hitbox", nil, false)
+	hitSec:Toggle("No ping stun on hit", "ki_no_ping_stun", nil, true)
+	hitSec:Slider("Redirect range (studs)", "ki_hitbox_range", 6, 150, 0, 30)
+	hitSec:Dropdown("Target priority", "ki_target_mode", { "Nearest", "Lowest infect / HP", "Closest to crosshair" }, { default = 0 })
+	hitSec:Toggle("Respect safezone", "ki_safezone_check", nil, true)
+	hitSec:Toggle("Ignore forcefielded", "ki_ignore_ff", nil, true)
+	local auraSec = Panel:CollapsingHeader("Kill Aura & Auto", true)
+	auraSec:Toggle("Kill aura (auto swing)", "ki_killaura", nil, false)
+	auraSec:Slider("Aura range (studs)", "ki_aura_range", 5, 100, 0, 16)
+	auraSec:Slider("Swing interval (s)", "ki_aura_delay", 0.1, 1.5, 2, 0.35)
+	auraSec:Toggle("Auto-equip weapon / Fists", "ki_auto_equip", nil, false)
+	auraSec:Toggle("Auto finisher (R)", "ki_auto_finisher", nil, false)
+	auraSec:Toggle("Auto dropkick", "ki_auto_dropkick", nil, false)
+	local parrySec = PanelR:CollapsingHeader("Auto Parry", true)
+	parrySec:Toggle("Auto parry", "ki_autoparry", nil, false)
+	parrySec:Slider("Parry range (studs)", "ki_parry_range", 5, 25, 0, 14)
+	parrySec:Slider("Parry cooldown (s)", "ki_parry_cd", 0.2, 3, 2, 0.6)
+	local survSec = PanelR:CollapsingHeader("Survival & Anti-Debuff", true)
+	survSec:Toggle("Auto escape grab", "ki_auto_escape", nil, true)
+	survSec:Toggle("Anti-stun / anti-slow", "ki_antistun", nil, false)
+	survSec:Toggle("Anti-ragdoll", "ki_antiragdoll", nil, false)
+	survSec:Toggle("No puddle / item slowdown", "ki_nopuddle", nil, false)
+	survSec:Toggle("Walk through forcefields", "ki_noforcefield", function(v)
+		if not v then restoreForcefields() end
+	end, false)
+	survSec:Toggle("Disable map bounds", "ki_nobounds", function(v)
+		if running then setBoundsDisabled(v) end
+	end, false)
+	local ESPLib = ctx.ESPLib
+	if not ESPLib then
+		assert(loadstring and readfile, "ESP: executor has no loadstring/readfile")
+		ESPLib = loadstring(readfile(ctx.ESPPath or "#/Morbity/esp.lua"))()
+	end
+	local espSource
+	local espHandle = ESPLib.Attach(ctx, VisualsL, "katinfection", function(add) if espSource then espSource(add) end end)
+	local espSec = VisualsL:CollapsingHeader("Player ESP filters", true)
+	espSec:Toggle("Show Humans", "ki_esp_humans", nil, true)
+	espSec:Toggle("Show Infected", "ki_esp_infected", nil, true)
+	espSec:Toggle("Hide safezone players", "ki_esp_no_safezone", nil, false)
+	espSec:Toggle("Role & infect %", "ki_esp_info", nil, true)
+	espSec:Color("Human color", "ki_col_human", Color3.fromRGB(95, 195, 255))
+	espSec:Color("Infected color", "ki_col_inf", Color3.fromRGB(255, 85, 125))
+	local wespSec = VisualsR:CollapsingHeader("World ESP", true)
+	wespSec:Toggle("Items (Flashlight)", "ki_esp_items", nil, false)
+	wespSec:Toggle("Power boxes & Generator", "ki_esp_blackout", nil, false)
+	wespSec:Toggle("Vending machines", "ki_esp_vending", nil, false)
+	wespSec:Toggle("Backrooms Bacteria NPC", "ki_esp_bacteria", nil, false)
+	wespSec:Color("World ESP color", "ki_col_world", Color3.fromRGB(125, 142, 64))
+	local visSec = VisualsR:CollapsingHeader("Screen & Lighting", true)
+	visSec:Toggle("No flash / vignette / overlays", "ki_nooverlay", nil, false)
+	visSec:Toggle("No camera shake", "ki_noshake", function(v)
+		if running then setShakeDisabled(v) end
+	end, false)
+	visSec:Toggle("Fullbright & force day", "ki_fullbright", function(v)
+		if running then applyFullbright(v) end
+	end, false)
+	MoveL:Label("Modifies ReplicatedStorage.Modules.Globals per-player values.")
+	MoveL:Toggle("Custom WalkSpeed", "ki_ws_on", function() syncGlobals() end, false)
+	MoveL:Slider("WalkSpeed", "ki_ws", 8, 60, 0, 18, function() syncGlobals() end)
+	MoveL:Toggle("Custom SprintSpeed", "ki_ss_on", function() syncGlobals() end, false)
+	MoveL:Slider("SprintSpeed", "ki_ss", 16, 90, 0, 32, function() syncGlobals() end)
+	MoveL:Toggle("No slide cooldown", "ki_noslidecd", function() syncGlobals() end, false)
+	MoveL:Toggle("Custom SlideForce", "ki_sf_on", function() syncGlobals() end, false)
+	MoveL:Slider("SlideForce", "ki_sf", 50, 200, 0, 110, function() syncGlobals() end)
+	MoveL:Button("Reset Globals to defaults", function()
+		for _, k in ipairs(GLOBAL_KEYS) do restoreGlobal(k) end
+	end)
+	MoveR:Label("Physics & Utility")
+	MoveR:Toggle("Noclip", "ki_noclip", nil, false)
+	MoveR:Toggle("Infinite jump", "ki_infjump", nil, false)
+	MoveR:Toggle("Unlock 3rd-person zoom", "ki_zoom", function(v)
+		if not v then restoreCamera() end
+	end, false)
+	MoveR:Toggle("Anti-AFK", "ki_antiafk", function(v)
+		local c = getChar()
+		local afk = c and c:FindFirstChild("Scripts") and c.Scripts:FindFirstChild("client") and c.Scripts.client:FindFirstChild("AfkRejoin")
+		if afk and afk:IsA("LocalScript") then afk.Disabled = v end
+	end, true)
+	local autoSec = WorldL:CollapsingHeader("Automation & Interact", true)
+	autoSec:Toggle("Auto-win fishing minigame", "ki_autofish", nil, false)
+	autoSec:Toggle("Instant ProximityPrompts", "ki_instaprompt", nil, false)
+	autoSec:Button("Fix active PowerBoxes & Generator", fixBlackout)
+	autoSec:Button("Pick up map Flashlight", grabFlashlight)
+	local actSec = WorldL:CollapsingHeader("Quick Actions", true)
+	actSec:Button("Parry now", fireParry)
+	actSec:Button("Dropkick now", fireDropkick)
+	actSec:Button("Finisher now", fireFinisher)
+	local tpSec = WorldR:CollapsingHeader("Map Teleports", true)
+	tpSec:Button("TP to Safezone", function() tpInteractable(ZonesFolder and ZonesFolder:FindFirstChild("Safezone"), Vector3.new(0, 4, 0)) end)
+	tpSec:Button("TP to Shop", function() tpInteractable(InterFolder:FindFirstChild("Shop") and InterFolder.Shop:FindFirstChild("ShopTrigger"), Vector3.new(0, 3, 4)) end)
+	tpSec:Button("TP to Event Machine", function() tpInteractable(InterFolder:FindFirstChild("Machines") and InterFolder.Machines:FindFirstChild("EventMachineTrigger"), Vector3.new(0, 3, 4)) end)
+	tpSec:Button("TP to Generator", function() tpInteractable(InterFolder:FindFirstChild("Blackout") and InterFolder.Blackout:FindFirstChild("Generator"), Vector3.new(0, 3, 4)) end)
+	tpSec:Button("TP to Fishing Shore", function() tpTo(CFrame.new(139, 656, -659)) end)
+	tpSec:Button("TP to Outside", function() tpInteractable(ZonesFolder and ZonesFolder:FindFirstChild("Outside"), Vector3.new(0, 5, 0)) end)
+	tpSec:Button("TP to Backrooms", function()
+		local br = InterFolder:FindFirstChild("Backrooms")
+		local cf = br and br:FindFirstChild("TeleportCF")
+		if cf and cf:IsA("BasePart") then tpTo(cf.CFrame + Vector3.new(0, 3, 0))
+		else tpInteractable(br and br:FindFirstChild("TeleportTrigger"), Vector3.new(0, 3, 0)) end
+	end)
+	tpSec:Button("TP to Custom Neko Room", function() tpInteractable(InterFolder:FindFirstChild("CustomNeko") and InterFolder.CustomNeko:FindFirstChild("Rig"), Vector3.new(0, 3, 5)) end)
+	local ptpSec = WorldR:CollapsingHeader("Player Teleports", true)
+	ptpSec:Button("TP to nearest Infected", function() tpNearestRole(true) end)
+	ptpSec:Button("TP to nearest Human", function() tpNearestRole(false) end)
+	local grabActive = false
+	local lastSwing, lastFinisher, lastDropkick, lastParry, lastEscape, lastHookCheck = 0, 0, 0, 0, 0, 0
+	local accPrompts = 0
+	local PROMPT_ORIG = setmetatable({}, { __mode = "k" })
+	local function isEnemyAttacking(c)
+		local h = getHum(c)
+		local anim = h and h:FindFirstChildOfClass("Animator")
+		if not anim then return false end
+		for _, tr in ipairs(anim:GetPlayingAnimationTracks()) do
+			local id = tr.Animation and normAnimId(tr.Animation.AnimationId) or ""
+			if ATTACK_ANIMS[id] then return true end
+			if id ~= "" and not IGNORE_ANIMS[id] then
+				local p = tr.Priority
+				if p == Enum.AnimationPriority.Action or p == Enum.AnimationPriority.Action2 or p == Enum.AnimationPriority.Action3 or p == Enum.AnimationPriority.Action4 then
+					return true
+				end
+			end
+		end
+		return false
+	end
+	espSource = function(add)
+		for _, p in ipairs(Players:GetPlayers()) do
+			local c = p ~= LocalPlayer and p.Character
+			if c and getRoot(c) and getHum(c) then
+				local inf = isInfectedChar(c)
+				local sz = inSafezoneChar(c)
+				if ((inf and F.ki_esp_infected) or (not inf and F.ki_esp_humans)) and not (F.ki_esp_no_safezone and sz) then
+					add(c, {
+						name = p.DisplayName ~= "" and p.DisplayName or p.Name,
+						color = inf and (F.ki_col_inf or Color3.fromRGB(255, 85, 125)) or (F.ki_col_human or Color3.fromRGB(95, 195, 255)),
+						info = F.ki_esp_info and function()
+							local tag = isInfectedChar(c) and "Infected" or string.format("Human %.0f%%", infectPct(c))
+							return inSafezoneChar(c) and (tag .. " [SZ]") or tag
+						end or nil,
+						health = function()
+							local h = getHum(c)
+							return h and h.Health / math.max(h.MaxHealth, 1) or 0
+						end,
+					})
+				end
+			end
+		end
+		local wCol = F.ki_col_world or Color3.fromRGB(125, 142, 64)
+		local wantedWorld = {}
+		if F.ki_esp_items then
+			local items = InterFolder:FindFirstChild("Items")
+			if items then
+				for _, ch in ipairs(items:GetChildren()) do
+					if ch:IsA("BasePart") or ch:IsA("Model") then
+						wantedWorld[ch] = ch.Name
+					end
+				end
+			end
+		end
+		if F.ki_esp_blackout then
+			local bo = InterFolder:FindFirstChild("Blackout")
+			if bo then
+				local pbs = bo:FindFirstChild("PowerBoxes")
+				if pbs then
+					for _, pb in ipairs(pbs:GetChildren()) do
+						local pr = pb:FindFirstChildWhichIsA("ProximityPrompt", true)
+						wantedWorld[pb] = (pr and pr.Enabled) and "PowerBox [FIX]" or "PowerBox"
+					end
+				end
+				local gen = bo:FindFirstChild("Generator")
+				if gen then
+					local pr = gen:FindFirstChildWhichIsA("ProximityPrompt", true)
+					wantedWorld[gen] = (pr and pr.Enabled) and "Generator [ON]" or "Generator"
+				end
+			end
+		end
+		if F.ki_esp_vending then
+			local vms = InterFolder:FindFirstChild("VendingMachines")
+			if vms then
+				for _, vm in ipairs(vms:GetChildren()) do
+					wantedWorld[vm] = "Vending Machine"
+				end
+			end
+		end
+		if F.ki_esp_bacteria then
+			local br = InterFolder:FindFirstChild("Backrooms")
+			local rig = br and br:FindFirstChild("BacteriaRig")
+			if rig then wantedWorld[rig] = "Bacteria" end
+		end
+		for inst, label in pairs(wantedWorld) do
+			add(inst, { name = label, color = wCol, bbox = true })
+		end
+	end
+	local function onCharacter(c)
+		if not c then return end
+		task.spawn(function()
+			local rem = c:WaitForChild("Remotes", 10)
+			if rem then rem:WaitForChild("getclientcframe", 10) end
+			if not running or c ~= getChar() then return end
+			ensureClientCFHook(c)
+			task.wait(1.3)
+			if running and c == getChar() then
+				ensureClientCFHook(c)
+				setBoundsDisabled(F.ki_nobounds == true)
+				if F.ki_antiafk then
+					local afk = c:FindFirstChild("Scripts") and c.Scripts:FindFirstChild("client") and c.Scripts.client:FindFirstChild("AfkRejoin")
+					if afk and afk:IsA("LocalScript") then afk.Disabled = true end
+				end
+			end
+		end)
+	end
+	if GrabUI and GrabUI:IsA("RemoteEvent") then
+		own(connect(GrabUI.OnClientEvent, function(vis)
+			grabActive = vis == true
+		end))
+	end
+	own(connect(LocalPlayer.CharacterAdded, onCharacter))
+	own(connect(LocalPlayer.Idled, function()
+		if not (running and F.ki_antiafk) then return end
+		local ok, vu = pcall(function() return game:GetService("VirtualUser") end)
+		if ok and vu then pcall(function() vu:CaptureController() vu:ClickButton2(Vector2.new()) end) end
+	end))
+	own(connect(UIS.JumpRequest, function()
+		if running and F.ki_infjump then
+			local h = getHum()
+			if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+		end
+	end))
+	own(connect(RunService.Stepped, function()
+		if not (running and F.ki_noclip) then return end
+		local c = getChar()
+		if c then
+			for _, p in ipairs(c:GetDescendants()) do
+				if p:IsA("BasePart") then p.CanCollide = false end
+			end
+		end
+	end))
+	local FORCE_STEP_NAME = "FlowedKIForcefields"
+	local function bindRender()
+		pcall(function() RunService:UnbindFromRenderStep(FORCE_STEP_NAME) end)
+		RunService:BindToRenderStep(FORCE_STEP_NAME, Enum.RenderPriority.Last.Value, safe(function()
+			if not running then return end
+			if F.ki_noforcefield and ObjectsFolder then
+				local ff = ObjectsFolder:FindFirstChild("Forcefields")
+				if ff then
+					for _, p in ipairs(ff:GetChildren()) do
+						if p:IsA("BasePart") then
+							p.CanCollide = false
+							p.CanTouch = false
+						end
+					end
+				end
+			end
+			if F.ki_nooverlay then
+				local pg = LocalPlayer:FindFirstChild("PlayerGui")
+				local ui = pg and pg:FindFirstChild("UI")
+				local main = ui and ui:FindFirstChild("Main")
+				if main then
+					local iv = main:FindFirstChild("infectVignette")
+					if iv then iv.ImageTransparency = 1 end
+					local bv = main:FindFirstChild("backroomsVignette")
+					if bv then bv.Visible = false end
+				end
+				local iui = pg and pg:FindFirstChild("ItemUI")
+				local eo = iui and iui:FindFirstChild("eggOverlay")
+				if eo then eo.ImageTransparency = 1 end
+				for _, n in ipairs({ "infectflash", "parry_hit", "parry_hitold", "blackoutIntro_clr", "jumpscare_redFlash", "death_clr", "infectpulse_blur" }) do
+					local fx = Lighting:FindFirstChild(n)
+					if fx and fx:IsA("PostEffect") then fx.Enabled = false end
+				end
+				local data = LocalPlayer:FindFirstChild("data")
+				local other = data and data:FindFirstChild("other")
+				local fm = other and other:FindFirstChild("fov_multiplier")
+				if fm and fm.Value ~= 1 then fm.Value = 1 end
+			end
+		end))
+	end
+	own(connect(RunService.Heartbeat, function(dt)
+		if not running then return end
+		local now = os.clock()
+		local c = getChar()
+		local r = getRoot(c)
+		local h = getHum(c)
+		local v = getValues(c)
+		if now - lastHookCheck >= 0.5 then
+			lastHookCheck = now
+			if c then ensureClientCFHook(c) end
+			ensureFishHook()
+			local inf = isInfectedChar(c)
+			infoRole(inf and "Infected" or string.format("Human (%.0f%%)", infectPct(c)))
+			local sz = inSafezoneChar(c)
+			local cb = v and v:FindFirstChild("inCombat") and v.inCombat.Value
+			infoZone(sz and "Safezone" or (cb and "In Combat" or "Open"))
+		end
+		if c and v then
+			if F.ki_antistun then
+				for _, name in ipairs({ "Stun", "Slow" }) do
+					local x = v:FindFirstChild(name)
+					if x then x:Destroy() end
+				end
+				local s2 = v:FindFirstChild("Stun2")
+				if s2 and r and not r:FindFirstChildOfClass("BodyVelocity") then
+					s2:Destroy()
+				end
+			end
+			if F.ki_antiragdoll then
+				local rg = v:FindFirstChild("Ragdoll")
+				if rg then
+					rg:Destroy()
+					if RagdollRemote then pcall(function() RagdollRemote:FireServer(false) end) end
+					if h then
+						h.AutoRotate = true
+						h:ChangeState(Enum.HumanoidStateType.GettingUp)
+					end
+				end
+			end
+			if F.ki_nopuddle then
+				local sm = v:FindFirstChild("speedMultipliers")
+				if sm then
+					for _, m in ipairs(sm:GetChildren()) do
+						if m:IsA("NumberValue") and m.Value < 1 then m.Value = 1 end
+					end
+				end
+			end
+		end
+		if F.ki_auto_escape and EscapeIncrement then
+			local pg = LocalPlayer:FindFirstChild("PlayerGui")
+			local gf = pg and pg:FindFirstChild("UI") and pg.UI:FindFirstChild("Main") and pg.UI.Main:FindFirstChild("Grab") and pg.UI.Main.Grab:FindFirstChild("GrabFrame")
+			if grabActive or (gf and gf.Visible) then
+				if now - lastEscape >= 0.08 then
+					lastEscape = now
+					pcall(function() EscapeIncrement:FireServer() end)
+				end
+			end
+		end
+		if F.ki_zoom then
+			if not savedCam then savedCam = { LocalPlayer.CameraMode, LocalPlayer.CameraMaxZoomDistance } end
+			LocalPlayer.CameraMode = Enum.CameraMode.Classic
+			if LocalPlayer.CameraMaxZoomDistance < 40 then LocalPlayer.CameraMaxZoomDistance = 40 end
+		end
+		if F.ki_fullbright and Lighting.Brightness ~= 2 then
+			applyFullbright(true)
+		end
+		if F.ki_autoparry and c and r and h and h.Health > 0 and now - lastParry >= (F.ki_parry_cd or 0.6) then
+			local myInf = isInfectedChar(c)
+			local mySz = inSafezoneChar(c)
+			local prange = F.ki_parry_range or 14
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p ~= LocalPlayer and p.Character then
+					local ec = p.Character
+					local er = getRoot(ec)
+					local eh = getHum(ec)
+					if er and eh and eh.Health > 0 and isInfectedChar(ec) ~= myInf and inSafezoneChar(ec) == mySz then
+						if (er.Position - r.Position).Magnitude <= prange and isEnemyAttacking(ec) then
+							lastParry = now
+							fireParry()
+							break
+						end
+					end
+				end
+			end
+		end
+		if c and r and h and h.Health > 0 then
+			local busy = v and (v:FindFirstChild("Stun") or v:FindFirstChild("Ragdoll") or v:FindFirstChild("Emoting"))
+			if not busy then
+				if F.ki_killaura and now - lastSwing >= (F.ki_aura_delay or 0.35) then
+					local target = getBestTarget(F.ki_aura_range or 16)
+					if target then
+						local tool = c:FindFirstChildOfClass("Tool")
+						if not tool and F.ki_auto_equip then
+							tool = pickBestWeapon()
+							if tool then equipTool(tool) end
+						end
+						if tool and tool.Parent == c then
+							lastSwing = now
+							pcall(function() tool:Activate() end)
+						end
+					end
+				end
+				if F.ki_auto_finisher and now - lastFinisher >= 0.4 then
+					local target = getBestTarget(14)
+					if target then
+						lastFinisher = now
+						fireFinisher()
+					end
+				end
+				if F.ki_auto_dropkick and h.FloorMaterial == Enum.Material.Air and now - lastDropkick >= 0.5 then
+					local target = getBestTarget(14)
+					if target then
+						lastDropkick = now
+						fireDropkick()
+					end
+				end
+			end
+		end
+		accPrompts += dt
+		if accPrompts >= 0.5 then
+			accPrompts = 0
+			if F.ki_instaprompt then
+				for _, pr in ipairs(InterFolder:GetDescendants()) do
+					if pr:IsA("ProximityPrompt") then
+						if PROMPT_ORIG[pr] == nil then PROMPT_ORIG[pr] = pr.HoldDuration end
+						pr.HoldDuration = 0
+					end
+				end
+			elseif next(PROMPT_ORIG) ~= nil then
+				for pr, dur in pairs(PROMPT_ORIG) do
+					if pr.Parent then pr.HoldDuration = dur end
+				end
+				table.clear(PROMPT_ORIG)
+			end
+		end
+	end))
+	local function setEnabled(on)
+		if destroyed then return end
+		on = on == true
+		if on == running then return end
+		running = on
+		if on then
+			bindRender()
+			espHandle:Enable()
+			syncGlobals()
+			ensureClientCFHook(getChar())
+			ensureFishHook()
+			setBoundsDisabled(F.ki_nobounds == true)
+			setShakeDisabled(F.ki_noshake == true)
+			if F.ki_fullbright then applyFullbright(true) end
+			local c = getChar()
+			if F.ki_antiafk and c then
+				local afk = c:FindFirstChild("Scripts") and c.Scripts:FindFirstChild("client") and c.Scripts.client:FindFirstChild("AfkRejoin")
+				if afk and afk:IsA("LocalScript") then afk.Disabled = true end
+			end
+		else
+			pcall(function() RunService:UnbindFromRenderStep(FORCE_STEP_NAME) end)
+			espHandle:Disable()
+			restoreClientCFHooks()
+			restoreFishHook()
+			restoreForcefields()
+			restoreCamera()
+			setBoundsDisabled(false)
+			setShakeDisabled(false)
+			applyFullbright(false)
+			for _, k in ipairs(GLOBAL_KEYS) do restoreGlobal(k) end
+			for pr, dur in pairs(PROMPT_ORIG) do
+				if pr.Parent then pr.HoldDuration = dur end
+			end
+			table.clear(PROMPT_ORIG)
+		end
+		Log(on and "enabled" or "disabled")
+	end
+	return {
+		setEnabled = setEnabled,
+		destroy = function()
+			if destroyed then return end
+			setEnabled(false)
+			espHandle:Destroy()
+			destroyed = true
+			for _, c in ipairs(ownConns) do pcall(function() c:Disconnect() end) end
+			table.clear(ownConns)
+		end,
+	}
+end

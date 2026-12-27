@@ -1,0 +1,1394 @@
+return function(ctx)
+	local Players = ctx.Players or game:GetService("Players")
+	local RunService = ctx.RunService or game:GetService("RunService")
+	local UserInputService = game:GetService("UserInputService")
+	local TeleportService = game:GetService("TeleportService")
+	local HttpService = game:GetService("HttpService")
+	local RS = game:GetService("ReplicatedStorage")
+	local Workspace = game:GetService("Workspace")
+	local Teams = game:GetService("Teams")
+	local LocalPlayer = ctx.LocalPlayer or Players.LocalPlayer
+	local Mouse = LocalPlayer:GetMouse()
+	local F = assert(ctx.Flags, "flowed.cats Flags are required")
+	local PanelL = assert(ctx.Panel1 or ctx.Panel, "flowed.cats Panel is required")
+	local PanelR = ctx.Panel2 or ctx.Right or PanelL
+	local TpTab = assert(ctx.AddTab and ctx.AddTab("Teleports"), "Pizza Place: Teleports tab is required")
+	local MiscTab = assert(ctx.AddTab and ctx.AddTab("Misc"), "Pizza Place: Misc tab is required")
+	local TpL, TpR = TpTab.Left, TpTab.Right
+	local MiscL = MiscTab.Left
+	local Log = ctx.Log or print
+	local connect = ctx.Connect or function(sig, fn) return sig:Connect(fn) end
+
+	local CONFIG = {
+		Version = "v1.1.0",
+		LibraryModule = "Library",
+		Utility = "Utility",
+		Network = "Network",
+		PlayerChannel = "PlayerChannel",
+		ChangeJob = "ChangeJob",
+		Jobs = { "Cashier", "Cook", "Pizza Boxer", "Delivery", "Supplier" },
+		TeamManager = "Manager",
+		TeamCashier = "Cashier",
+		TeamBreak = "On Break",
+		SpawnFolder = { "_SpawnLocations", "Default" },
+		ManagerSeat = { "ManagerChair", "Seat" },
+		GameService = "GameService",
+		OrderEvent = "RecivedCustomerOrder",
+		OrderMessage = "OrderComplete",
+		Registers = {
+			{ "Register 1", "Register1", Vector3.new(56, 3.5, 86), Vector3.new(56.2, 4.5, 96.6) },
+			{ "Register 2", "Register2", Vector3.new(42, 3.5, 86), Vector3.new(41.6, 4.5, 96.6) },
+			{ "Register 3", "Register3", Vector3.new(73.5, 3.5, 86), Vector3.new(84.0, 4.3, 83.0) },
+		},
+		StatMoney = "Moneyz",
+		StatOrders = "OrdersCompleted",
+		SpawnLift = Vector3.new(0, 3.5, 0),
+
+		DoughFolder = "AllDough",
+		DrinkFolder = "AllMountainDew",
+		BoxFolder = "AllBox",
+		BoxingRoom = "BoxingRoom",
+		BoxingTable = "BoxingTable",
+		BoxBelt = { "BoxingRoomBelts", "BoxBelt" },
+		DewBelt = { "BoxingRoomBelts", "DewBelt" },
+		DoughLock = "DoughLock",
+		TrashLock = { "Trash", "DoughCFrameLock" },
+		Ovens = "Ovens",
+		OrdersFolder = "Orders",
+		OrderIcons = {
+			["rbxassetid://3540529917"] = "PepperoniPizza",
+			["rbxassetid://3540529228"] = "CheesePizza",
+			["rbxassetid://3540530535"] = "SausagePizza",
+			["rbxassetid://11874352009"] = "MountainDew",
+		},
+		BonusOrderColor = Color3.fromRGB(248, 165, 82),
+		NormalOrderColor = Color3.fromRGB(168, 168, 168),
+		SpotsFolder = "Spots",
+		TableSpot = "TableSpot",
+		DewSpot = "DewSpot",
+		Slicer = "Pizza Slicer",
+		Houses = "Houses",
+		DraggingStarted = "DraggingStarted",
+		GetOrders = "GetOrders",
+		Recipes = {
+			CheesePizza = { topping = "" },
+			PepperoniPizza = { topping = "Pepperoni" },
+			SausagePizza = { topping = "Sausage" },
+			MountainDew = { drink = true },
+		},
+		JobSwitchGap = 1.5,
+		ServerHopNoCustomerSeconds = 60,
+		HopConfigFile = "flowed_cats_pizza_hop.json",
+	}
+
+	local problems = {}
+	local function need(cond, what) if not cond then problems[#problems + 1] = what end end
+	local function resolve(root, path)
+		local inst = root
+		for _, n in ipairs(path) do inst = inst and inst:FindFirstChild(n) end
+		return inst
+	end
+	local function spotPart(name)
+		local s = RS:FindFirstChild(CONFIG.SpotsFolder)
+		s = s and s:FindFirstChild(name)
+		if s then return s end
+		s = Workspace:FindFirstChild(CONFIG.SpotsFolder)
+		return s and s:FindFirstChild(name)
+	end
+
+    local Utility, Network
+    local setId = setthreadidentity or setidentity or set_thread_identity
+    local getId = getthreadidentity or getidentity or get_thread_identity
+    local function atId(n, fn, ...)
+        if not (setId and getId) then return pcall(fn, ...) end
+        local prev = getId()
+        pcall(setId, n)
+        local r = table.pack(pcall(fn, ...))
+        pcall(setId, prev)
+        return table.unpack(r, 1, r.n)
+    end
+    local function loadLib(Library, name)
+        local ok, v = atId(2, function() return Library:Load(name) end)
+        if ok and v ~= nil then return v end
+        return nil, tostring(v)
+    end
+    local libInst = RS:FindFirstChild(CONFIG.LibraryModule)
+    if not (libInst and libInst:IsA("ModuleScript")) then
+        problems[#problems + 1] = "missing ReplicatedStorage." .. CONFIG.LibraryModule
+    else
+        local okReq, Library = pcall(require, libInst)
+        if not okReq then
+            problems[#problems + 1] = "Library require failed (" .. tostring(Library) .. ")"
+        else
+            local eU, eN
+            Utility, eU = loadLib(Library, CONFIG.Utility)
+            Network, eN = loadLib(Library, CONFIG.Network)
+            need(Utility ~= nil, "Utility load: " .. tostring(eU))
+            need(Network ~= nil, "Network load: " .. tostring(eN))
+            need(Utility ~= nil and Utility.SendData ~= nil, "Utility.SendData")
+            need(Network ~= nil and Network.FireServer ~= nil, "Network.FireServer")
+            need(Network ~= nil and Network.InvokeServer ~= nil, "Network.InvokeServer")
+        end
+    end
+	local gameService = Workspace:FindFirstChild(CONFIG.GameService)
+	local orderEvent = gameService and gameService:FindFirstChild(CONFIG.OrderEvent)
+	need(orderEvent and orderEvent:IsA("RemoteEvent"), "Workspace." .. CONFIG.GameService .. "." .. CONFIG.OrderEvent)
+	local draggingStarted = gameService and gameService:FindFirstChild(CONFIG.DraggingStarted)
+	need(draggingStarted and draggingStarted:IsA("RemoteEvent"), "GameService." .. CONFIG.DraggingStarted)
+	local getOrders = gameService and gameService:FindFirstChild(CONFIG.GetOrders)
+	need(getOrders and getOrders:IsA("RemoteFunction"), "GameService." .. CONFIG.GetOrders)
+	for _, r in ipairs(CONFIG.Registers) do
+		need(Workspace:FindFirstChild(r[2]), "Workspace." .. r[2])
+	end
+	need(resolve(Workspace, CONFIG.ManagerSeat) and resolve(Workspace, CONFIG.ManagerSeat):IsA("Seat"), "Workspace." .. table.concat(CONFIG.ManagerSeat, "."))
+	need(resolve(Workspace, CONFIG.SpawnFolder), "Workspace." .. table.concat(CONFIG.SpawnFolder, "."))
+	for _, name in ipairs({ CONFIG.TeamManager, CONFIG.TeamCashier, CONFIG.TeamBreak }) do
+		need(Teams:FindFirstChild(name), "Teams." .. name)
+	end
+	for _, name in ipairs(CONFIG.Jobs) do need(Teams:FindFirstChild(name), "Teams." .. name) end
+	need(LocalPlayer:FindFirstChild(CONFIG.StatMoney), "Player." .. CONFIG.StatMoney)
+	for _, name in ipairs({ CONFIG.DoughFolder, CONFIG.DrinkFolder, CONFIG.BoxFolder, CONFIG.BoxingRoom, CONFIG.BoxingTable, CONFIG.DoughLock, CONFIG.Ovens, CONFIG.Houses }) do
+		need(Workspace:FindFirstChild(name), "Workspace." .. name)
+	end
+	for _, path in ipairs({ CONFIG.BoxBelt, CONFIG.DewBelt, CONFIG.TrashLock }) do
+		need(resolve(Workspace, path), "Workspace." .. table.concat(path, "."))
+	end
+	need(spotPart(CONFIG.TableSpot), "Spots." .. CONFIG.TableSpot)
+	need(spotPart(CONFIG.DewSpot), "Spots." .. CONFIG.DewSpot)
+	if #problems > 0 then error("Pizza Place module: build mismatch -> " .. table.concat(problems, "; "), 0) end
+
+	local running, destroyed = false, false
+	local conns = {}
+	local function hold(c) conns[#conns + 1] = c return c end
+	local function teamName() local t = LocalPlayer.Team return t and t.Name or "" end
+	local function character()
+		local c = LocalPlayer.Character
+		local h = c and c:FindFirstChildOfClass("Humanoid")
+		local r = c and c:FindFirstChild("HumanoidRootPart")
+		if h and r and h.Health > 0 then return c, h, r end
+		return nil
+	end
+	local function teleport(cf)
+		local c, h, r = character()
+		if not c then return false end
+		if h.SeatPart then h.Sit = false end
+		r.AssemblyLinearVelocity = Vector3.zero
+		c:PivotTo(cf)
+		return true
+	end
+	local function spawnCF(job)
+		local folder = resolve(Workspace, CONFIG.SpawnFolder)
+		for _, s in ipairs(folder and folder:GetChildren() or {}) do
+			if s.Name == job and s:IsA("BasePart") then return s.CFrame + CONFIG.SpawnLift end
+		end
+		return nil
+	end
+	local function managerSeat() return resolve(Workspace, CONFIG.ManagerSeat) end
+	local function horizontalDistance(a, b)
+		return Vector2.new(a.X - b.X, a.Z - b.Z).Magnitude
+	end
+
+	local activeRegisterIndex = 1
+	local function closestWalkInRegister(head)
+		local bestIdx, bestDist
+		for i = 1, 2 do
+			local d = horizontalDistance(head.Position, CONFIG.Registers[i][4])
+			if not bestDist or d < bestDist then
+				bestIdx, bestDist = i, d
+			end
+		end
+		return bestIdx, bestDist
+	end
+
+	local function readyCustomerForRegister(index)
+		local register = CONFIG.Registers[index]
+		local customers = Workspace:FindFirstChild("Customers")
+		if not register or not customers then return nil end
+		local best, bestDistance
+		local customerSpot = register[4]
+		for _, customer in ipairs(customers:GetChildren()) do
+			local head = customer:FindFirstChild("Head")
+			if head and head:FindFirstChild("Dialog") then
+				local hrp = customer:FindFirstChild("HumanoidRootPart")
+				local hum = customer:FindFirstChildOfClass("Humanoid")
+				if index == 3 then
+					local dist = horizontalDistance(head.Position, customerSpot)
+					local speed = hrp and hrp.AssemblyLinearVelocity.Magnitude or 0
+					if dist <= 8 and speed < 1.5 and (not bestDistance or dist < bestDistance) then
+						best, bestDistance = customer, dist
+					end
+				else
+					local closestIdx, dist = closestWalkInRegister(head)
+					local walkingHere = hum and horizontalDistance(hum.WalkToPoint, customerSpot) <= 4.5 and dist <= 16
+					if closestIdx == index and (dist <= 10 or walkingHere) then
+						if not bestDistance or dist < bestDistance then
+							best, bestDistance = customer, dist
+						end
+					end
+				end
+			end
+		end
+		return best
+	end
+
+	local function registerWithReadyCustomer()
+		if F.pz_legit_reg3 == true and readyCustomerForRegister(3) then return 3 end
+		if readyCustomerForRegister(activeRegisterIndex) then return activeRegisterIndex end
+		local bestIndex, bestDistance
+		local _, _, root = character()
+		for index = 1, #CONFIG.Registers do
+			if readyCustomerForRegister(index) then
+				local distance = root and (root.Position - CONFIG.Registers[index][3]).Magnitude or 0
+				if not bestDistance or distance < bestDistance then
+					bestIndex, bestDistance = index, distance
+				end
+			end
+		end
+		return bestIndex
+	end
+
+	local function registerModel()
+		local index = F.pz_legit == true and activeRegisterIndex or ((F.pz_register or 0) + 1)
+		local r = CONFIG.Registers[index] or CONFIG.Registers[1]
+		return Workspace:FindFirstChild(r[2]), r[3]
+	end
+
+	local startConversation = Workspace:FindFirstChild("Main") and Workspace.Main:FindFirstChild("StartConversation")
+	local dialogRemote = Workspace:FindFirstChild("Dialog")
+	local lastTalkAt = -math.huge
+	local activeCustomer
+
+	local function selectCorrectCustomerResponse(kind, options)
+		if kind ~= "ShowResponseOptions" or type(options) ~= "table" then return end
+		if not activeCustomer or not dialogRemote or not dialogRemote:IsA("RemoteEvent") then return end
+		local head = activeCustomer:FindFirstChild("Head")
+		local dialogSimple = head and head:FindFirstChild("DialogSimple")
+		if not dialogSimple then return end
+
+		for _, option in ipairs(options) do
+			if typeof(option) == "Instance" and option:IsA("DialogChoice") and option.Name == "Correct" then
+				task.defer(function()
+					if activeCustomer == nil or not dialogRemote then return end
+					local ok, err = pcall(function()
+						dialogRemote:FireServer("ResponseSelected", option, head)
+					end)
+					if not ok then Log("ResponseSelected failed: " .. tostring(err)) end
+				end)
+				return
+			end
+		end
+	end
+	local function startNearestCustomerConversation()
+		if not startConversation or not startConversation:IsA("BindableEvent") then return end
+		if os.clock() - lastTalkAt < 1.25 then return end
+		local _, _, root = character()
+		local customers = Workspace:FindFirstChild("Customers")
+		if not root or not customers then return end
+
+		local nearestCustomer, nearestHead, nearestDistance
+		if F.pz_legit == true then
+			local stand = CONFIG.Registers[activeRegisterIndex] and CONFIG.Registers[activeRegisterIndex][3]
+			if not stand or (root.Position - stand).Magnitude > 7 then return end
+			local targetCust = readyCustomerForRegister(activeRegisterIndex)
+			local head = targetCust and targetCust:FindFirstChild("Head")
+			if head and head:FindFirstChild("Dialog") and (head.Position - root.Position).Magnitude <= 20 then
+				nearestCustomer, nearestHead = targetCust, head
+			end
+		else
+			for _, customer in ipairs(customers:GetChildren()) do
+				local head = customer:FindFirstChild("Head")
+				if head and head:FindFirstChild("Dialog") then
+					local distance = (head.Position - root.Position).Magnitude
+					if distance <= 20 and (not nearestDistance or distance < nearestDistance) then
+						nearestCustomer, nearestHead, nearestDistance = customer, head, distance
+					end
+				end
+			end
+		end
+
+		if nearestHead then
+			activeCustomer = nearestCustomer
+			lastTalkAt = os.clock()
+			local ok, err = pcall(function() startConversation:Fire(nearestHead) end)
+			if not ok then Log("StartConversation failed: " .. tostring(err)) end
+		end
+	end
+
+	local lastChange = -math.huge
+	local function changeJob(name)
+		if teamName() == CONFIG.TeamManager then Log("quit the Manager job first, job switch skipped") return false end
+		if os.clock() - lastChange < CONFIG.JobSwitchGap then return false end
+		lastChange = os.clock()
+		local ok, err = pcall(Utility.SendData, Utility, CONFIG.ChangeJob, CONFIG.PlayerChannel, nil, name)
+		if not ok then Log("ChangeJob failed: " .. tostring(err)) end
+		return ok
+	end
+	local function ensureJob(name)
+		if teamName() == name then return true end
+		changeJob(name)
+		return false
+	end
+
+	local function managerOccupied()
+		local t = Teams:FindFirstChild(CONFIG.TeamManager)
+		for _, p in ipairs(t and t:GetPlayers() or {}) do
+			if p ~= LocalPlayer then return true, p end
+		end
+		return false
+	end
+
+	local infoJob, infoManager
+	local StatusSec = PanelL:CollapsingHeader("Status", true)
+	infoJob = StatusSec:Info("Job :", "-")
+	infoManager = StatusSec:Info("Manager :", "-")
+	local infoCoins = StatusSec:Info("Coins :", "0")
+	local infoCandy = StatusSec:Info("Candy canes :", "0")
+
+	local JobSec = PanelL:CollapsingHeader("Job switcher", true)
+	JobSec:Dropdown("Job", "pz_job", CONFIG.Jobs, { byName = true, default = CONFIG.Jobs[1] })
+	JobSec:Button("Switch job", function()
+		local job = F.pz_job
+		if type(job) == "string" and Teams:FindFirstChild(job) then lastChange = -math.huge changeJob(job) end
+	end)
+
+	local MgrSec = PanelL:CollapsingHeader("Manager", true)
+	MgrSec:Label("Replaces the Manager Teleport gamepass: takes the chair when the manager leaves.")
+	MgrSec:Toggle("Auto-take Manager chair when free", "pz_mgr_auto", nil, false)
+	MgrSec:Toggle("Return to previous spot after attempt", "pz_mgr_return", nil, true)
+	MgrSec:Slider("Attempt window (s)", "pz_mgr_window", 2, 15, 0, 6)
+	local claimNow
+
+	local FarmSec = PanelR:CollapsingHeader("Farm", true)
+	local CashierSec = FarmSec:CollapsingHeader("Cashier", true)
+	CashierSec:Label("Answers customer orders with the correct register button.")
+	CashierSec:Toggle("Enable auto-farm", "pz_farm", nil, false)
+	CashierSec:Toggle("Legit farm mode (walk between registers)", "pz_legit", nil, false)
+	CashierSec:Toggle("Prioritize Register 3 / auto-open dialog", "pz_legit_reg3", nil, false)
+	CashierSec:Toggle("Auto serverhop (60s no customers)", "pz_cashier_serverhop", nil, false)
+	CashierSec:Label("Legit mode checks all 3 registers and walks only to a waiting customer.")
+	local regNames = {}
+	for i, r in ipairs(CONFIG.Registers) do regNames[i] = r[1] end
+	CashierSec:Dropdown("Register", "pz_register", regNames, { default = 0 })
+	CashierSec:Toggle("Stand at the register", "pz_farm_stand", nil, true)
+	CashierSec:Slider("Min reaction (s)", "pz_delay_min", 0.3, 5, 1, 0.7)
+	CashierSec:Slider("Max reaction (s)", "pz_delay_max", 0.3, 8, 1, 1.6)
+	local infoFarm = CashierSec:Info("Farm :", "Off")
+	local infoOrders = CashierSec:Info("Orders :", "0")
+	local infoMoney = CashierSec:Info("Money :", "+0")
+	local infoRate = CashierSec:Info("Orders / hour :", "-")
+
+	local CookSec = FarmSec:CollapsingHeader("Cook", false)
+	CookSec:Toggle("Auto Cook", "pz_cook_farm", nil, false)
+	CookSec:Toggle("Prioritize bonus orders (2x / 10x)", "pz_cook_priority_bonus", nil, false)
+	CookSec:Label("One pizza at a time: dough -> table -> sauce/cheese/topping -> oven, then the next one. Cooked pizzas go to the conveyor, drink orders are served too. The character does not move; only the pizza / bottle is moved.")
+
+	local BoxerSec = FarmSec:CollapsingHeader("Pizza Boxer", false):Disabled(true)
+	BoxerSec:Toggle("Auto Pizza Boxer", "pz_boxer_farm", nil, false)
+	BoxerSec:Label("Open box -> put pizza -> slice with the Pizza Slicer -> close box -> box belt. Drinks go to the drink belt. The character does not move.")
+
+	local DeliverySec = FarmSec:CollapsingHeader("Delivery", false)
+	DeliverySec:Toggle("Auto Delivery (teleport)", "pz_delivery_farm", nil, false)
+	DeliverySec:Label("Takes ready orders, teleports in front of the door and walks onto the porch mat.")
+	FarmSec:Toggle("Auto collect paycheck", "pz_auto_paycheck", nil, false)
+	local infoJobFarm = FarmSec:Info("Active farm :", "Off")
+
+	local LocSec = TpL:CollapsingHeader("Locations", true)
+	local LOCATIONS = {
+		{ "Pizzeria (On Break spawn)", function() return spawnCF(CONFIG.TeamBreak) end },
+		{ "Manager office (chair)", function() local s = managerSeat() return s and (s.CFrame + CONFIG.SpawnLift) or nil end },
+		{ "Cashier registers", function() return spawnCF("Cashier") end },
+		{ "Cook kitchen", function() return spawnCF("Cook") end },
+		{ "Pizza Boxer room", function() return spawnCF("Pizza Boxer") end },
+		{ "Delivery garage", function() return spawnCF("Delivery") end },
+		{ "Supplier island", function() return spawnCF("Supplier") end },
+	}
+	for _, loc in ipairs(LOCATIONS) do
+		LocSec:Button(loc[1], function()
+			local cf = loc[2]()
+			if not cf then Log("location not found: " .. loc[1]) return end
+			if not teleport(cf) then Log("no live character, teleport skipped") end
+		end)
+	end
+
+	local PlrSec = TpR:CollapsingHeader("Players", true)
+	local playerDD = PlrSec:Dropdown("Player", "pz_tp_player", { "-" }, { byName = true, default = "-" })
+	local function refreshPlayers()
+		local names = {}
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= LocalPlayer then names[#names + 1] = p.Name end
+		end
+		table.sort(names, function(a, b) return a:lower() < b:lower() end)
+		if #names == 0 then names = { "-" } end
+		playerDD:SetOptions(names)
+		local keep = false
+		for _, n in ipairs(names) do if n == F.pz_tp_player then keep = true break end end
+		if not keep then playerDD:Set(names[1]) end
+	end
+	PlrSec:Button("Refresh list", refreshPlayers)
+	PlrSec:Button("Teleport to player", function()
+		local target = Players:FindFirstChild(tostring(F.pz_tp_player))
+		local root = target and target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+		if not root then Log("player has no character") return end
+		teleport(root.CFrame * CFrame.new(0, 3, 3))
+	end)
+	refreshPlayers()
+	connect(Players.PlayerAdded, function() task.defer(refreshPlayers) end)
+	connect(Players.PlayerRemoving, function() task.defer(refreshPlayers) end)
+
+	local defaultCamMaxZoom = tonumber(LocalPlayer.CameraMaxZoomDistance) or 128
+	local MiscSec = MiscL:CollapsingHeader("Utility", true)
+	MiscSec:Toggle("Anti-AFK", "pz_afk", nil, true)
+	MiscSec:Toggle("Snowball rapid fire", "pz_snowball_fast", nil, false)
+	MiscSec:Slider("Maximum distance camera", "pz_cam_max_zoom", 10, 500, 0, defaultCamMaxZoom)
+	local PassSec = MiscL:CollapsingHeader("Gamepasses", true)
+	PassSec:Label("Passes are verified by the server (gear, radio, boat, house upgrades), so they cannot be unlocked from the client.")
+	PassSec:Label("Manager Teleport is replaced by the Manager auto-take above.")
+
+	local function restoreHopFlags()
+		local data = _G.__FLOWED_CATS_HOP_FLAGS
+		if type(data) ~= "table" and type(isfile) == "function" and type(readfile) == "function" then
+			local okExists, exists = pcall(isfile, CONFIG.HopConfigFile)
+			if okExists and exists then
+				local okRead, raw = pcall(readfile, CONFIG.HopConfigFile)
+				if okRead and type(raw) == "string" and raw ~= "" then
+					local okDec, dec = pcall(HttpService.JSONDecode, HttpService, raw)
+					if okDec and type(dec) == "table" then data = dec end
+				end
+				if type(delfile) == "function" then pcall(delfile, CONFIG.HopConfigFile) end
+			end
+		end
+		if type(data) == "table" then
+			_G.__FLOWED_CATS_HOP_FLAGS = nil
+			for k, v in pairs(data) do
+				F[k] = v
+			end
+		end
+	end
+	restoreHopFlags()
+
+	local claiming, lastClaim, claimFails = false, -math.huge, 0
+	local claimNote = "-"
+	local function claimCooldown() return math.min(8 * (1 + claimFails), 60) end
+	claimNow = function(forced)
+		if claiming or not running or teamName() == CONFIG.TeamManager then return end
+		local seat = managerSeat()
+		if not seat then return end
+		claiming = true
+		task.spawn(function()
+			local c = character()
+			local saved = c and c:GetPivot()
+			local deadline = os.clock() + math.clamp(tonumber(F.pz_mgr_window) or 6, 2, 15)
+			while running and os.clock() < deadline and teamName() ~= CONFIG.TeamManager do
+				if not forced and managerOccupied() then break end
+				local _, hum = character()
+				if not hum then break end
+				teleport(seat.CFrame + CONFIG.SpawnLift)
+				task.wait(0.15)
+				pcall(seat.Sit, seat, hum)
+				task.wait(0.25)
+			end
+			local got = teamName() == CONFIG.TeamManager
+			claimFails = got and 0 or claimFails + 1
+			claimNote = got and "taken" or (managerOccupied() and "occupied" or "chair refused")
+			if not got and saved and F.pz_mgr_return ~= false and character() then teleport(saved) end
+			lastClaim = os.clock()
+			claiming = false
+		end)
+	end
+	MgrSec:Button("Try to take the chair now", function() claimNow(true) end)
+
+	local answered = setmetatable({}, { __mode = "k" })
+	local sent, lastOrderAt, t0 = 0, -math.huge, os.clock()
+	local lastCustomerSeenAt = os.clock()
+	local hopping = false
+	local baseOrders, baseMoney = 0, 0
+	local function money() local v = LocalPlayer:FindFirstChild(CONFIG.StatMoney) return v and tonumber(v.Value) or 0 end
+	local function candyCanes() return tonumber(LocalPlayer:GetAttribute("ChristmasCandyCanes")) or 0 end
+	local function orders() return tonumber(LocalPlayer:GetAttribute(CONFIG.StatOrders)) or 0 end
+	local function resetStats() sent, t0, baseOrders, baseMoney = 0, os.clock(), orders(), money() end
+
+	local function collectPersistFlags()
+		local out = {}
+		for k, v in pairs(F) do
+			if type(k) == "string" and k:sub(1, 3) == "pz_" then
+				local tv = type(v)
+				if tv == "boolean" or tv == "number" or tv == "string" then
+					out[k] = v
+				end
+			end
+		end
+		return out
+	end
+
+	local function fetchPublicServers(placeId)
+		local url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&limit=100&excludeFullGames=true"):format(placeId)
+		local ok, raw = pcall(function() return game:HttpGet(url) end)
+		if (not ok or type(raw) ~= "string") and type(request) == "function" then
+			local okReq, resp = pcall(request, { Url = url, Method = "GET" })
+			if okReq and type(resp) == "table" then raw = resp.Body ok = type(raw) == "string" end
+		end
+		if not ok or type(raw) ~= "string" then return nil end
+		local okDec, body = pcall(HttpService.JSONDecode, HttpService, raw)
+		if not (okDec and type(body) == "table" and type(body.data) == "table") then return nil end
+		local servers = {}
+		for _, v in next, body.data do
+			if type(v) == "table" and tonumber(v.playing) and tonumber(v.maxPlayers) and v.playing < v.maxPlayers and v.id ~= game.JobId then
+				table.insert(servers, 1, v.id)
+			end
+		end
+		return servers
+	end
+
+	local function serverHop()
+		if hopping then return end
+		hopping = true
+		local savedFlags = collectPersistFlags()
+		if type(ctx.SaveConfig) == "function" then pcall(ctx.SaveConfig) end
+
+		local okJson, encoded = pcall(HttpService.JSONEncode, HttpService, savedFlags)
+		if okJson and type(encoded) == "string" then
+			if type(writefile) == "function" then
+				pcall(writefile, CONFIG.HopConfigFile, encoded)
+			end
+			local qfn = queue_on_teleport or queueteleport or (syn and syn.queue_on_teleport)
+			if type(qfn) == "function" then
+				local bootstrap = type(ctx.Bootstrap) == "string" and ctx.Bootstrap
+					or (type(_G.FlowedCatsBootstrap) == "string" and _G.FlowedCatsBootstrap or "")
+				local loaderUrl = type(ctx.LoaderUrl) == "string" and ctx.LoaderUrl
+					or (type(_G.FlowedCatsLoaderUrl) == "string" and _G.FlowedCatsLoaderUrl or "")
+				local bootstrapFile = type(ctx.BootstrapFile) == "string" and ctx.BootstrapFile or "Scripts/flowed.cats/upd.lua"
+				local payload = ([[
+                    repeat task.wait(0.2) until game:IsLoaded()
+                    local ok, data = pcall(function()
+                    	return game:GetService("HttpService"):JSONDecode(%q)
+                    end)
+                    if ok and type(data) == "table" then
+                    	_G.__FLOWED_CATS_HOP_FLAGS = data
+                    end
+                    local bootstrap = %q
+                    local loaderUrl = %q
+                    local bootstrapFile = %q
+                    if bootstrap ~= "" then
+                    	local fn = loadstring(bootstrap)
+                    	if fn then task.spawn(fn) end
+                    elseif loaderUrl ~= "" then
+                    	local okGet, src = pcall(game.HttpGet, game, loaderUrl)
+                    	if okGet and type(src) == "string" then
+                    		local fn = loadstring(src)
+                    		if fn then task.spawn(fn) end
+                    	end
+                    elseif type(isfile) == "function" and type(readfile) == "function" then
+                    	for _, p in ipairs({ bootstrapFile, "flowed.cats/upd.lua", "upd.lua" }) do
+                    		if p ~= "" and isfile(p) then
+                    			local okRead, src = pcall(readfile, p)
+                    			if okRead and type(src) == "string" then
+                    				local fn = loadstring(src)
+                    				if fn then task.spawn(fn) break end
+                    			end
+                    		end
+                    	end
+                    end
+                    ]]):format(encoded, bootstrap, loaderUrl, bootstrapFile)
+				pcall(qfn, payload)
+			end
+		end
+
+		if type(ctx.OnServerHop) == "function" then
+			pcall(ctx.OnServerHop, savedFlags)
+		end
+
+		task.spawn(function()
+			local servers = fetchPublicServers(game.PlaceId)
+			if servers and #servers > 0 then
+				Log("Serverhop: teleporting to new server...")
+				local targetId = servers[math.random(1, #servers)]
+				local okTp, err = pcall(TeleportService.TeleportToPlaceInstance, TeleportService, game.PlaceId, targetId, LocalPlayer)
+				if not okTp then
+					Log("Serverhop failed: " .. tostring(err))
+				else
+					task.wait(12)
+				end
+			else
+				Log("Serverhop: couldn't find an available server")
+			end
+			lastCustomerSeenAt = os.clock()
+			hopping = false
+		end)
+	end
+
+	local function onOrder(want, customer)
+		if not (running and F.pz_farm == true) then return end
+		if type(want) ~= "string" or typeof(customer) ~= "Instance" then return end
+		if teamName() ~= CONFIG.TeamCashier then return end
+		if answered[customer] and os.clock() - answered[customer] < 5 then return end
+		answered[customer] = os.clock()
+		lastOrderAt = os.clock()
+		lastCustomerSeenAt = os.clock()
+		local lo = tonumber(F.pz_delay_min) or 0.7
+		local hi = math.max(lo, tonumber(F.pz_delay_max) or 1.6)
+		task.delay(lo + (hi - lo) * math.random(), function()
+			if not (running and F.pz_farm == true) or teamName() ~= CONFIG.TeamCashier then return end
+			local model = registerModel()
+			if not model then return end
+			local ok, err = pcall(Network.FireServer, Network, CONFIG.OrderMessage, customer, want, model)
+			if ok then sent += 1 else Log("OrderComplete failed: " .. tostring(err)) end
+		end)
+	end
+
+	local workerGen = 0
+	local workerStatus = "Off"
+	local function alive(gen) return running and not destroyed and gen == workerGen end
+	local function wf(name) return Workspace:FindFirstChild(name) end
+
+	local function fire(name, ...)
+		local ok, err = pcall(Network.FireServer, Network, name, ...)
+		if not ok then Log(name .. " failed: " .. tostring(err)) end
+		return ok
+	end
+	local function invoke(name, ...)
+		local ok, res = pcall(Network.InvokeServer, Network, name, ...)
+		if not ok then Log(name .. " failed: " .. tostring(res)) return false end
+		return res == true
+	end
+	local function waitFor(gen, fn, timeout, step)
+		local deadline = os.clock() + timeout
+		repeat
+			local v = fn()
+			if v then return v end
+			task.wait(step or 0.1)
+		until os.clock() >= deadline or not alive(gen)
+		return fn()
+	end
+	local function isFree(part)
+		if not part or not part.Parent or part.Anchored then return false end
+		local cd = part:FindFirstChild("CurrentDragger")
+		return cd == nil or cd.Value == nil or cd.Value == LocalPlayer
+	end
+	local function moveObject(job, part, cf, keepAnchored)
+		if not part or not part.Parent or not ensureJob(job) then return false end
+		pcall(function() draggingStarted:FireServer(part) end)
+		fire("UpdateProperty", part, "Anchored", true)
+		task.wait(0.08)
+		if not ensureJob(job) then
+			fire("UpdateProperty", part, "Anchored", false)
+			return false
+		end
+		fire("UpdateProperty", part, "CFrame", cf)
+		task.wait(0.15)
+		if not keepAnchored then fire("UpdateProperty", part, "Anchored", false) end
+		return true
+	end
+	local function topOf(part, thickness)
+		return part.CFrame + Vector3.new(0, (part.Size.Y + thickness) / 2, 0)
+	end
+	local function fetchOrders()
+		local ok, data = pcall(function() return getOrders:InvokeServer() end)
+		if ok and type(data) == "table" and type(data.AllOrders) == "table" then return data.AllOrders end
+		return nil
+	end
+
+	local claimedOrders = {}
+	local function doughFrame(d)
+		local sg = d:FindFirstChild("SG")
+		return sg and sg:FindFirstChild("Frame")
+	end
+	local function hasIngredient(d, name)
+		local f = doughFrame(d)
+		return f ~= nil and f:FindFirstChild(name) ~= nil
+	end
+	local function isFlat(d) return d.Name == "Dough" and d:IsA("BasePart") and d.Size.Y ~= 1 end
+	local function isBadDough(d)
+		for _, n in ipairs({ "HasBugs", "IsBurned", "Cold" }) do
+			local v = d:FindFirstChild(n)
+			if v and v.Value == true then return true end
+		end
+		return false
+	end
+	local function ovenHasDough(oven)
+		local bottom = oven:FindFirstChild("Bottom")
+		if not bottom then return true end
+		for _, d in ipairs(wf(CONFIG.DoughFolder):GetChildren()) do
+			if d:IsA("BasePart") and d.Name == "Dough" and (d.Position - bottom.Position).Magnitude < 3.5 then return true end
+		end
+		return false
+	end
+	local function ovenDetector(oven)
+		local door = oven and oven:FindFirstChild("Door")
+		local cd = door and door:FindFirstChild("ClickDetector")
+		local det = cd and cd:FindFirstChild("Detector")
+		return (det and det:IsA("RemoteEvent")) and det or nil
+	end
+	local function setOvenOpen(gen, oven, wantOpen)
+		if not oven or not oven.Parent then return false end
+		local openVal = oven:FindFirstChild("IsOpen")
+		local cookingVal = oven:FindFirstChild("IsCooking")
+		if not openVal then return false end
+		if openVal.Value == wantOpen then return true end
+		local det = ovenDetector(oven)
+		if not det then return false end
+		for _ = 1, 2 do
+			if not alive(gen) then return false end
+			pcall(det.FireServer, det)
+			local done = waitFor(gen, function()
+				return openVal.Value == wantOpen or (not wantOpen and cookingVal and cookingVal.Value)
+			end, 1.5, 0.1)
+			if done then return true end
+		end
+		return openVal.Value == wantOpen
+	end
+	local function freeOven()
+		local closedFallback
+		for _, oven in ipairs(wf(CONFIG.Ovens):GetChildren()) do
+			local open, cooking, bottom = oven:FindFirstChild("IsOpen"), oven:FindFirstChild("IsCooking"), oven:FindFirstChild("Bottom")
+			if open and cooking and bottom and not cooking.Value and not ovenHasDough(oven) then
+				if open.Value then
+					return oven
+				elseif not closedFallback then
+					closedFallback = oven
+				end
+			end
+		end
+		return closedFallback
+	end
+	local function ovenContaining(d)
+		for _, oven in ipairs(wf(CONFIG.Ovens):GetChildren()) do
+			local bottom = oven:FindFirstChild("Bottom")
+			if bottom and (d.Position - bottom.Position).Magnitude < 4 then return oven end
+		end
+		return nil
+	end
+	local function ovenIsCookingAt(d)
+		local oven = ovenContaining(d)
+		local cooking = oven and oven:FindFirstChild("IsCooking")
+		return cooking ~= nil and cooking.Value == true
+	end
+
+	local function collectCooked(gen)
+		for _, d in ipairs(wf(CONFIG.DoughFolder):GetChildren()) do
+			if alive(gen) and isFlat(d) and hasIngredient(d, "MeltedCheese") and isFree(d) and not ovenIsCookingAt(d) then
+				local oven = ovenContaining(d)
+				if oven and oven:FindFirstChild("IsOpen") and not oven.IsOpen.Value then
+					setOvenOpen(gen, oven, true)
+				end
+				local cf
+				if isBadDough(d) then
+					cf = resolve(Workspace, CONFIG.TrashLock).CFrame
+				else
+					cf = topOf(wf(CONFIG.DoughLock), d.Size.Y)
+				end
+				if moveObject("Cook", d, cf, false) then return true end
+			end
+		end
+		return false
+	end
+
+	local function pickRawDough()
+		for _, d in ipairs(wf(CONFIG.DoughFolder):GetChildren()) do
+			if d:IsA("BasePart") and d.Name == "Dough" and d.Size.Y == 1 and isFree(d) then return d end
+		end
+		return nil
+	end
+
+	local function makePizza(gen, topping)
+		local raw = pickRawDough()
+		if not raw then return false, "No dough" end
+		local tableSpot = spotPart(CONFIG.TableSpot)
+		local tableCF = CFrame.new(tableSpot.Position + Vector3.new(0, 1, 0))
+		if not moveObject("Cook", raw, tableCF, true) then return false, "Switching to Cook..." end
+		if not invoke("SquishDough", raw) then
+			fire("UpdateProperty", raw, "Anchored", false)
+			return false, "Squish refused"
+		end
+		local flat = waitFor(gen, function()
+			for _, d in ipairs(wf(CONFIG.DoughFolder):GetChildren()) do
+				if isFlat(d) and not doughFrame(d):FindFirstChildWhichIsA("GuiObject") and (d.Position - tableSpot.Position).Magnitude < 5 and isFree(d) then
+					return d
+				end
+			end
+		end, 3, 0.1)
+		if not flat then return false, "Dough did not flatten" end
+		local list = { "TomatoSauce", "Cheese" }
+		if topping and topping ~= "" then list[#list + 1] = topping end
+		for _, ing in ipairs(list) do
+			local added = false
+			for _ = 1, 4 do
+				if not alive(gen) or not ensureJob("Cook") then task.wait(0.3) else
+					fire("AddIngredientToPizza", flat, ing)
+					if waitFor(gen, function() return hasIngredient(flat, ing) end, 1, 0.1) then added = true break end
+				end
+			end
+			if not added then return false, "Ingredient " .. ing .. " failed" end
+		end
+		local deadline = os.clock() + 30
+		while alive(gen) and os.clock() < deadline do
+			local oven = freeOven()
+			if oven then
+				if oven:FindFirstChild("IsOpen") and not oven.IsOpen.Value then
+					setOvenOpen(gen, oven, true)
+				end
+				if oven:FindFirstChild("IsOpen") and oven.IsOpen.Value then
+					local cf = topOf(oven.Bottom, flat.Size.Y)
+					if moveObject("Cook", flat, cf, false) then
+						task.wait(0.25)
+						setOvenOpen(gen, oven, false)
+						task.wait(0.25)
+						if (flat.Position - oven.Bottom.Position).Magnitude < 3.5 then return true, "In oven" end
+					end
+				end
+			else
+				collectCooked(gen)
+			end
+			task.wait(0.4)
+		end
+		return false, "No free oven"
+	end
+
+	local function makeDrink(gen)
+		local bottle
+		for _, b in ipairs(wf(CONFIG.DrinkFolder):GetChildren()) do
+			if b.Name == "MountainDew" and isFree(b) then bottle = b break end
+		end
+		if not bottle then return false, "No bottles" end
+		local spot = spotPart(CONFIG.DewSpot)
+		local cf = CFrame.new(spot.Position + Vector3.new(0, (spot.Size.Y + bottle.Size.Y) / 2, 0))
+		if not moveObject("Cook", bottle, cf, false) then return false, "Switching to Cook..." end
+		return true, "Drink sent"
+	end
+
+	local function colorsClose(a, b)
+		return math.abs(a.R - b.R) < 0.04 and math.abs(a.G - b.G) < 0.04 and math.abs(a.B - b.B) < 0.04
+	end
+
+	local function boardBonusMap()
+		local bonus = {}
+		local ordersFolder = wf(CONFIG.OrdersFolder)
+		if not ordersFolder then return bonus end
+		for _, cell in ipairs(ordersFolder:GetChildren()) do
+			local sg = cell:FindFirstChild("SG")
+			local img = sg and sg:FindFirstChild("ImageLabel")
+			local orderName = img and CONFIG.OrderIcons[img.Image]
+			if orderName then
+				local mult = 1
+				if cell:FindFirstChild("X10") or (cell:IsA("BasePart") and cell.Material == Enum.Material.Neon) then
+					mult = 10
+				elseif cell:FindFirstChild("X2") or (cell:IsA("BasePart") and (colorsClose(cell.Color, CONFIG.BonusOrderColor) or not colorsClose(cell.Color, CONFIG.NormalOrderColor))) then
+					mult = 2
+				end
+				if mult > (bonus[orderName] or 1) then
+					bonus[orderName] = mult
+				end
+			end
+		end
+		return bonus
+	end
+
+	local function orderPriorityScore(order, boardBonus)
+		local mult = tonumber(order.Multiplier) or 1
+		if mult <= 1 and boardBonus then
+			local b = boardBonus[tostring(order.Order)]
+			if b and b > mult then mult = b end
+		end
+		local score = mult
+		if order.ItemType then score += 0.5 end
+		return score
+	end
+
+	local function nextKitchenOrder()
+		local all = fetchOrders()
+		if not all then return nil end
+		local useBonus = F.pz_cook_priority_bonus == true
+		local boardBonus = useBonus and boardBonusMap() or nil
+		local best, bestScore
+		for _, o in pairs(all) do
+			local recipe = CONFIG.Recipes[tostring(o.Order)]
+			local claimedAt = claimedOrders[o.Id]
+			if o.Phase == 2 and recipe and not (claimedAt and os.clock() - claimedAt < 120) then
+				local score = useBonus and orderPriorityScore(o, boardBonus) or 1
+				if not best or score > bestScore or (score == bestScore and o.Id < best.Id) then
+					best, bestScore = o, score
+				end
+			end
+		end
+		return best
+	end
+
+	local function cookStep(gen)
+		if not ensureJob("Cook") then return "Switching to Cook..." end
+		if collectCooked(gen) then return "Collecting pizza" end
+		local order = nextKitchenOrder()
+		if not order then return "Waiting for kitchen orders" end
+		local recipe = CONFIG.Recipes[tostring(order.Order)]
+		claimedOrders[order.Id] = os.clock()
+		if recipe.drink then
+			local ok, msg = makeDrink(gen)
+			if not ok then claimedOrders[order.Id] = nil end
+			return msg
+		end
+		local ok, msg = makePizza(gen, recipe.topping)
+		if not ok then claimedOrders[order.Id] = nil end
+		return ok and ("Cooked " .. tostring(order.Order)) or msg
+	end
+
+	local function findTool(name)
+		local c = LocalPlayer.Character
+		return (c and c:FindFirstChild(name)) or LocalPlayer.Backpack:FindFirstChild(name)
+	end
+	local function ensureSlicer(gen)
+		local tool = findTool(CONFIG.Slicer)
+		if tool then return tool end
+		if not ensureJob("Pizza Boxer") then return nil end
+		fire("OpenDrawer")
+		local lying = waitFor(gen, function()
+			for _, d in ipairs(Workspace:GetDescendants()) do
+				if d:IsA("Tool") and d.Name == CONFIG.Slicer and d.Parent == Workspace then return d end
+			end
+		end, 3, 0.2)
+		if lying then fire("AddPizzaToBackpack", lying) end
+		return waitFor(gen, function() return findTool(CONFIG.Slicer) end, 3, 0.2)
+	end
+
+	local function boxerStep(gen)
+		if not ensureJob("Pizza Boxer") then return "Switching to Pizza Boxer..." end
+		local room = wf(CONFIG.BoxingRoom)
+		for _, d in ipairs(room:GetChildren()) do
+			if d.Name == "Dew" and isFree(d) then
+				local belt = resolve(Workspace, CONFIG.DewBelt)
+				if moveObject("Pizza Boxer", d, topOf(belt, d.Size.Y), false) then return "Drink to belt" end
+			end
+		end
+		local pizza
+		for _, z in ipairs(room:GetChildren()) do
+			if z.Name == "Pizza" and isFree(z) then pizza = z break end
+		end
+		if not pizza then return "Waiting for pizza" end
+		local box
+		for _, b in ipairs(wf(CONFIG.BoxFolder):GetChildren()) do
+			if b.Name == "BoxClosed" and b:FindFirstChild("Logo") and b:FindFirstChild("HasPizzaInside")
+				and not b.HasPizzaInside.Value and not b:GetAttribute("WasClosed") and isFree(b) then
+				box = b break
+			end
+		end
+		if not box then return "Waiting for boxes" end
+
+		local tbl = wf(CONFIG.BoxingTable)
+		local spotCF = tbl.CFrame * CFrame.new(3, 0, 0) + Vector3.new(0, (tbl.Size.Y + box.Size.Y) / 2, 0)
+		if not moveObject("Pizza Boxer", box, spotCF, true) then return "Switching to Pizza Boxer..." end
+		if not ensureJob("Pizza Boxer") or not invoke("OpenBox", box) then
+			fire("UpdateProperty", box, "Anchored", false)
+			return "OpenBox refused"
+		end
+		local open = waitFor(gen, function()
+			for _, b in ipairs(wf(CONFIG.BoxFolder):GetChildren()) do
+				if b.Name == "BoxOpen" and (b.Position - spotCF.Position).Magnitude < 5 then return b end
+			end
+		end, 3, 0.1)
+		if not open then return "Box did not open" end
+
+		local placed = false
+		for _ = 1, 3 do
+			if not alive(gen) then return "Stopped" end
+			if ensureJob("Pizza Boxer") and pizza.Parent then
+				pcall(function() draggingStarted:FireServer(pizza) end)
+				fire("UpdateProperty", pizza, "Anchored", true)
+				task.wait(0.08)
+				fire("UpdateProperty", pizza, "CFrame", open.CFrame:ToWorldSpace(CFrame.new(0, -2, 0)))
+				fire("UpdateProperty", open, "Anchored", true)
+				fire("AssignPizzaToBox", open, pizza)
+				if waitFor(gen, function() return open.Pizza.Value == pizza end, 1.5, 0.1) then placed = true break end
+			else
+				task.wait(0.3)
+			end
+		end
+		if not placed then
+			fire("UpdateProperty", pizza, "Anchored", false)
+			return "Pizza not placed"
+		end
+
+		local slicer = ensureSlicer(gen)
+		local _, hum = character()
+		if not slicer or not hum then return "No Pizza Slicer" end
+		hum:EquipTool(slicer)
+		waitFor(gen, function() return LocalPlayer.Character and LocalPlayer.Character:FindFirstChild(CONFIG.Slicer) end, 2, 0.1)
+		for _ = 1, 3 do
+			if open.IsSliced.Value then break end
+			if ensureJob("Pizza Boxer") then fire("SlicePizza", open, math.random(1, 50000)) end
+			waitFor(gen, function() return open.IsSliced.Value end, 1.2, 0.1)
+		end
+		if not open.IsSliced.Value then
+			hum:UnequipTools()
+			return "Slice failed"
+		end
+
+		local before = {}
+		for _, b in ipairs(wf(CONFIG.BoxFolder):GetChildren()) do before[b] = true end
+		local openPos = open.Position
+		for _ = 1, 2 do
+			if ensureJob("Pizza Boxer") then fire("CloseBox", open) end
+			if waitFor(gen, function() return not open.Parent end, 1.5, 0.1) then break end
+		end
+		local closed = waitFor(gen, function()
+			for _, b in ipairs(wf(CONFIG.BoxFolder):GetChildren()) do
+				if not before[b] and b.Name == "BoxClosed" and b:FindFirstChild("HasPizzaInside") and (b.Position - openPos).Magnitude < 8 then return b end
+			end
+		end, 4, 0.1)
+		hum:UnequipTools()
+		if not closed then return "Closed box not found" end
+		local belt = resolve(Workspace, CONFIG.BoxBelt)
+		if not moveObject("Pizza Boxer", closed, topOf(belt, closed.Size.Y), false) then return "Switching to Pizza Boxer..." end
+		return "Boxed a pizza"
+	end
+
+	local deliveryFails = {}
+	local function resolveHouse(h)
+		if typeof(h) == "Instance" then return h end
+		return wf(CONFIG.Houses):FindFirstChild(tostring(h))
+	end
+	local function ownTool(tool)
+		return tool.Parent == LocalPlayer.Backpack or tool.Parent == LocalPlayer.Character
+	end
+	local function porchOf(house)
+		local cu = house and house:FindFirstChild("CurrentUpgrade")
+		cu = cu and cu.Value
+		return cu and cu:FindFirstChild("GivePizza")
+	end
+	local function porchApproachCF(porch, houseModel)
+		local rv = Vector3.new(porch.CFrame.RightVector.X, 0, porch.CFrame.RightVector.Z)
+		local outDir
+		if rv.Magnitude > 0.01 then
+			outDir = rv.Unit
+		elseif houseModel then
+			local away = Vector3.new(porch.Position.X - houseModel:GetPivot().Position.X, 0, porch.Position.Z - houseModel:GetPivot().Position.Z)
+			outDir = away.Magnitude > 0.01 and away.Unit or Vector3.new(0, 0, 1)
+		else
+			outDir = Vector3.new(0, 0, 1)
+		end
+		local standPos = porch.Position + outDir * 7 + Vector3.new(0, 3, 0)
+		local lookTarget = Vector3.new(porch.Position.X, standPos.Y, porch.Position.Z)
+		return CFrame.lookAt(standPos, lookTarget)
+	end
+
+	local function deliveryStep(gen)
+		if not ensureJob("Delivery") then return "Switching to Delivery..." end
+		local all = fetchOrders()
+		if not all then return "No order data" end
+
+		local usableOrders = {}
+		local best
+		for _, o in pairs(all) do
+			local tool = o.Object
+			if o.Phase == 5 and typeof(tool) == "Instance" and tool:IsA("Tool") and tool.Parent ~= nil then
+				local failedAt = deliveryFails[tool]
+				local usable = ownTool(tool) or tool.Parent == Workspace
+				if usable and not (failedAt and os.clock() - failedAt.t < 45 and failedAt.n >= 2) then
+					usableOrders[#usableOrders + 1] = o
+					local bestOwned = best and ownTool(best.Object)
+					local curOwned = ownTool(tool)
+					if not best or (curOwned and not bestOwned) or (curOwned == bestOwned and o.Id < best.Id) then
+						best = o
+					end
+				end
+			end
+		end
+		if not best then return "Waiting for orders to deliver" end
+
+		local targetHouseKey = best.House
+		local houseModel = resolveHouse(targetHouseKey)
+		local porch = porchOf(houseModel)
+		if not porch then return "Porch not found" end
+
+		local houseOrders = {}
+		for _, o in ipairs(usableOrders) do
+			if o.House == targetHouseKey then
+				houseOrders[#houseOrders + 1] = o
+			end
+		end
+		table.sort(houseOrders, function(a, b) return a.Id < b.Id end)
+
+		local readyTools = {}
+		for _, o in ipairs(houseOrders) do
+			local tool = o.Object
+			if tool.Parent == Workspace then
+				fire("AddPizzaToBackpack", tool)
+				if waitFor(gen, function() return ownTool(tool) end, 3, 0.1) then
+					readyTools[#readyTools + 1] = tool
+				else
+					local f = deliveryFails[tool] or { n = 0, t = 0 }
+					deliveryFails[tool] = { n = f.n + 1, t = os.clock() }
+				end
+			elseif ownTool(tool) then
+				readyTools[#readyTools + 1] = tool
+			end
+		end
+		if #readyTools == 0 then return "Pickup failed" end
+
+		local approachCF = porchApproachCF(porch, houseModel)
+		teleport(approachCF)
+		task.wait(0.15)
+
+		local deliveredCount = 0
+		for idx, tool in ipairs(readyTools) do
+			if not alive(gen) then return "Stopped" end
+			if tool.Parent and ownTool(tool) then
+				local _, hum, root = character()
+				if not hum or not root then return "No character" end
+				if (root.Position - porch.Position).Magnitude > 25 then
+					teleport(approachCF)
+					task.wait(0.15)
+				end
+				if tool.Parent ~= LocalPlayer.Character then hum:EquipTool(tool) end
+				waitFor(gen, function() return tool.Parent == LocalPlayer.Character end, 1.5, 0.1)
+
+				local nextMoveAt = 0
+				local retriedApproach = false
+				local startAt = os.clock()
+				local delivered = waitFor(gen, function()
+					if not tool.Parent or not ownTool(tool) then return true end
+					local _, h, r = character()
+					if h and r then
+						if tool.Parent ~= LocalPlayer.Character then h:EquipTool(tool) end
+						local dist = (r.Position - porch.Position).Magnitude
+						if dist > 25 then
+							teleport(approachCF)
+							nextMoveAt = 0
+						elseif dist <= 2.5 and not retriedApproach and os.clock() - startAt > 2.5 then
+							retriedApproach = true
+							h:MoveTo(approachCF.Position)
+							task.wait(0.5)
+							nextMoveAt = 0
+						elseif os.clock() >= nextMoveAt then
+							h:MoveTo(porch.Position)
+							nextMoveAt = os.clock() + 0.35
+						end
+					end
+					return false
+				end, 10, 0.15)
+
+				if delivered then
+					deliveredCount += 1
+					deliveryFails[tool] = nil
+					if idx < #readyTools then
+						local _, h = character()
+						if h then
+							h:MoveTo(approachCF.Position)
+						end
+						waitFor(gen, function()
+							local _, _, r2 = character()
+							return r2 and (r2.Position - porch.Position).Magnitude >= 5
+						end, 1.8, 0.1)
+						task.wait(0.6)
+					end
+				else
+					local f = deliveryFails[tool] or { n = 0, t = 0 }
+					deliveryFails[tool] = { n = f.n + 1, t = os.clock() }
+				end
+			end
+		end
+
+		if deliveredCount > 0 then
+			return ("Delivered %d to %s"):format(deliveredCount, tostring(targetHouseKey))
+		end
+		return "Delivery timed out"
+	end
+
+	local function runWorker(gen)
+		while alive(gen) do
+			local mode
+			if F.pz_cook_farm == true then mode = cookStep
+			elseif F.pz_boxer_farm == true then mode = boxerStep
+			elseif F.pz_delivery_farm == true then mode = deliveryStep end
+			if mode and teamName() ~= CONFIG.TeamManager and not claiming then
+				local ok, status = pcall(mode, gen)
+				if ok then
+					workerStatus = status or "Working"
+				else
+					workerStatus = "Error: " .. tostring(status)
+					Log(workerStatus)
+					task.wait(1)
+				end
+				task.wait(0.15)
+			else
+				workerStatus = mode and "Manager - farm paused" or "Off"
+				task.wait(0.4)
+			end
+		end
+	end
+
+	local lastPaycheckAt = -math.huge
+	local function tryCollectPaycheck()
+		if F.pz_auto_paycheck ~= true then return end
+		if os.clock() - lastPaycheckAt < 3 then return end
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		local guiTop = pg and pg:FindFirstChild("GuiTop")
+		local paycheck = guiTop and guiTop:FindFirstChild("Paycheck")
+		local cashOut = paycheck and paycheck:FindFirstChild("CashOut")
+		if paycheck and paycheck:IsA("GuiObject") and paycheck.Visible and cashOut and cashOut:IsA("GuiButton") and cashOut.Visible then
+			lastPaycheckAt = os.clock()
+			if type(firesignal) == "function" then
+				pcall(firesignal, cashOut.MouseButton1Click)
+				pcall(firesignal, cashOut.Activated)
+			elseif type(getconnections) == "function" then
+				for _, sig in ipairs({ cashOut.MouseButton1Click, cashOut.Activated }) do
+					local ok, list = pcall(getconnections, sig)
+					if ok and type(list) == "table" then
+						for _, c in ipairs(list) do
+							pcall(function() c:Fire() end)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local farmWas = false
+	local hopToggleWas = false
+	local acc = 0
+	local function tickStep()
+		local targetZoom = tonumber(F.pz_cam_max_zoom)
+		if targetZoom and LocalPlayer.CameraMaxZoomDistance ~= targetZoom then
+			LocalPlayer.CameraMaxZoomDistance = targetZoom
+		end
+		tryCollectPaycheck()
+
+		local team = teamName()
+		local mgrBusy, mgrPlayer = managerOccupied()
+		if F.pz_mgr_auto == true and not claiming and team ~= CONFIG.TeamManager and not mgrBusy
+			and os.clock() - lastClaim > claimCooldown() then
+			claimNow(false)
+		end
+
+		local farm = F.pz_farm == true
+		local cookFarm = F.pz_cook_farm == true
+		local boxerFarm = F.pz_boxer_farm == true
+		local deliveryFarm = F.pz_delivery_farm == true
+		local shopOn = F.pz_cashier_serverhop == true
+		if farm ~= farmWas then
+			farmWas = farm
+			if farm then
+				resetStats()
+				lastCustomerSeenAt = os.clock()
+			end
+		end
+		if shopOn ~= hopToggleWas then
+			hopToggleWas = shopOn
+			if shopOn then lastCustomerSeenAt = os.clock() end
+		end
+
+		local status, color = "Off", nil
+		if claiming then
+			status = "Taking Manager chair..."
+		elseif team == CONFIG.TeamManager then
+			status = (farm or cookFarm or boxerFarm or deliveryFarm) and "Manager - farm paused" or "Off"
+		elseif cookFarm or boxerFarm or deliveryFarm then
+			status = workerStatus
+		elseif farm then
+			if team ~= CONFIG.TeamCashier then
+				changeJob(CONFIG.TeamCashier)
+				lastCustomerSeenAt = os.clock()
+				status = "Switching to Cashier..."
+			else
+				local _, hum, root = character()
+				local requestedRegister = registerWithReadyCustomer()
+				if F.pz_legit == true then
+					if requestedRegister then
+						activeRegisterIndex = requestedRegister
+						local stand = CONFIG.Registers[activeRegisterIndex][3]
+						if hum and root and (root.Position - stand).Magnitude > 3.5 then
+							hum:MoveTo(Vector3.new(stand.X, root.Position.Y, stand.Z))
+						end
+					end
+				elseif F.pz_farm_stand ~= false then
+					activeRegisterIndex = (F.pz_register or 0) + 1
+					local _, stand = registerModel()
+					if root and stand and (root.Position - stand).Magnitude > 12 then teleport(CFrame.new(stand)) end
+				end
+				startNearestCustomerConversation()
+				if requestedRegister then
+					lastCustomerSeenAt = os.clock()
+				end
+				if shopOn and not hopping and os.clock() - lastCustomerSeenAt >= CONFIG.ServerHopNoCustomerSeconds then
+					serverHop()
+				end
+				status = hopping and "Serverhopping..."
+					or (F.pz_legit == true and (requestedRegister and "Legit farming" or "Legit waiting")
+					or ((os.clock() - lastOrderAt < 45) and "Farming" or "Waiting for customers"))
+			end
+		end
+
+		infoJob(team ~= "" and team or "-")
+		infoManager(team == CONFIG.TeamManager and ("you (" .. claimNote .. ")")
+			or (mgrBusy and mgrPlayer and mgrPlayer.Name or ("vacant (" .. claimNote .. ")")))
+		infoCoins(('%d'):format(money()))
+		infoCandy(('%d'):format(candyCanes()))
+		infoFarm(status, color)
+		infoJobFarm(cookFarm and "Cook" or (boxerFarm and "Pizza Boxer" or (deliveryFarm and "Delivery" or "Off")))
+		local done = math.max(0, orders() - baseOrders)
+		infoOrders(("%d sent / %d counted"):format(sent, done))
+		infoMoney(("%+d"):format(money() - baseMoney))
+		local elapsed = os.clock() - t0
+		infoRate(farm and elapsed > 30 and ("%d"):format(done / (elapsed / 3600)) or "-")
+	end
+
+	local snowballFiring = false
+	local function stop()
+		running = false
+		workerGen += 1
+		LocalPlayer.CameraMaxZoomDistance = defaultCamMaxZoom
+		for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+		table.clear(conns)
+	end
+	local function start()
+		if running then return end
+		running = true
+		farmWas = false
+		hopToggleWas = false
+		lastCustomerSeenAt = os.clock()
+		workerGen += 1
+		local gen = workerGen
+		task.spawn(runWorker, gen)
+		hold(connect(RunService.Heartbeat, function(dt)
+			acc += dt
+			if acc < 0.5 then return end
+			acc = 0
+			tickStep()
+		end))
+		hold(connect(orderEvent.OnClientEvent, onOrder))
+		if dialogRemote and dialogRemote:IsA("RemoteEvent") then
+			hold(connect(dialogRemote.OnClientEvent, selectCorrectCustomerResponse))
+		end
+		hold(connect(UserInputService.InputBegan, function(input, processed)
+			if processed or F.pz_snowball_fast ~= true or input.UserInputType ~= Enum.UserInputType.MouseButton1 or snowballFiring then return end
+			snowballFiring = true
+			task.spawn(function()
+				while running and snowballFiring and F.pz_snowball_fast == true do
+					local c = LocalPlayer.Character
+					local snowball = c and c:FindFirstChild("Snowball")
+					local clicked = snowball and snowball:FindFirstChild("Clicked")
+					if clicked and clicked:IsA("RemoteEvent") then pcall(clicked.FireServer, clicked, Mouse.Hit.Position) end
+					task.wait(0.08)
+				end
+			end)
+		end))
+		hold(connect(UserInputService.InputEnded, function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 then snowballFiring = false end
+		end))
+		hold(connect(LocalPlayer.Idled, function()
+			if F.pz_afk ~= true then return end
+			local ok, vu = pcall(function() return game:GetService("VirtualUser") end)
+			if ok and vu then pcall(function() vu:CaptureController() vu:ClickButton2(Vector2.new()) end) end
+		end))
+		Log("started (" .. CONFIG.Version .. ")")
+	end
+
+	return {
+		version = CONFIG.Version,
+		setEnabled = function(on)
+			if destroyed then return end
+			if on then start() else stop() end
+		end,
+		destroy = function()
+			if destroyed then return end
+			stop()
+			destroyed = true
+		end,
+	}
+end

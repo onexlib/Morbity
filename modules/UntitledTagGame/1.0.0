@@ -1,0 +1,1679 @@
+return function(ctx)
+	local Players = ctx.Players or game:GetService("Players")
+	local RunService = ctx.RunService or game:GetService("RunService")
+	local UIS = ctx.UserInputService or game:GetService("UserInputService")
+	local RS = game:GetService("ReplicatedStorage")
+	local RF = game:GetService("ReplicatedFirst")
+	local Workspace = game:GetService("Workspace")
+	local HttpService = game:GetService("HttpService")
+	local LocalPlayer = ctx.LocalPlayer or Players.LocalPlayer
+	local Panel = assert(ctx.Panel, "flowed.cats Panel is required")
+	local PanelR = ctx.Right or Panel
+	local PlayerTab = assert(ctx.AddTab and ctx.AddTab("Player"), "UTG: Player tab is required")
+    local HelpersTab = assert(ctx.AddTab("Helpers"), "UTG: Helpers tab is required")
+	local VisualsTab = assert(ctx.AddTab and ctx.AddTab("Visuals"), "UTG: Visuals tab is required")
+	local MiscTab = assert(ctx.AddTab and ctx.AddTab("Misc"), "UTG: Misc tab is required")
+	local PlayerPanel, PlayerPanelR = PlayerTab.Left, PlayerTab.Right
+	local VisualsPanel, VisualsPanelR = VisualsTab.Left, VisualsTab.Right
+	local MiscPanel, MiscPanelR = MiscTab.Left, MiscTab.Right
+	local F = assert(ctx.Flags, "flowed.cats Flags are required")
+	local Track = ctx.Track or function(c) return c end
+	local Log = ctx.Log or print
+	local safe = ctx.Safe or function(fn) return fn end
+	local connect = ctx.Connect or function(sig, fn) return Track(sig:Connect(fn)) end
+	local Register = ctx.Register or function(key, default) if F[key] == nil then F[key] = default end end
+	local Bind = ctx.Bind
+	local genv = (getgenv and getgenv()) or _G
+
+	local CONFIG = {
+		Cosmetics = { "content", "Cosmetics" },
+		Roles = { "content", "Roles" },
+		Utils = { "Utils" },
+		ApplyTrail = { "Utils", "ApplyTrail" },
+		Folders = { outfit = "Outfits", trail = "Trails" },
+		SkipFolderEntries = { OutfitTemplate = true },
+		ListLimit = 120,
+		Identity = 2,
+        AspectPriorityOffset = 2,
+		Attr = { Outfit = "EquippedOutfit", OutfitVariant = "EquippedOutfitVariant", Trail = "EquippedTrail", TrailVariant = "EquippedTrailVariant" },
+		OutfitBuiltAttrs = { "LastEquippedOutfit", "LastEquippedOutfitVariant" },
+		OutfitTransparencyAttr = "OutfitTransparency",
+		Limbs = { Head = true, Torso = true, ["Left Arm"] = true, ["Right Arm"] = true, ["Left Leg"] = true, ["Right Leg"] = true },
+		EmoteAttr = "Emoting", EmoteStartAttr = "EmoteStart", TrailLastAttr = "LastEquippedTrail",
+		RagdollAttr = "Ragdoll",
+		Wheel = {
+			Bindable = "InvokeEmoteWheel",
+			Remote = "StartEmote",
+			Open = "EmoteInput",
+			Inventory = "Inventory",
+			MoreAttrs = { "moreemotes", "moreemotesLegacy" },
+			Slots = 10,
+		},
+		Role = "PlayerRole", RoleColorAttr = "RoleColor",
+		Values = { "Values" }, GamemodeValue = "Gamemode", TimeValue = "Time",
+		Hitbox = { Parts = { "HumanoidRootPart", "Head", "Torso" }, Interval = 0.25 },
+		AspectBindName = "FlowedUTG_AspectRatio",
+		AspectPriorityOffset = 1,
+	}
+	local A = CONFIG.Attr
+
+	local problems = {}
+	local function resolve(root, path)
+		local inst = root
+		for _, n in ipairs(path) do inst = inst and inst:FindFirstChild(n) end
+		return inst
+	end
+	local function load(root, path, label)
+		local inst = resolve(root, path)
+		if not inst then problems[#problems + 1] = "missing " .. label return nil end
+		local ok, m = pcall(require, inst)
+		if not ok then problems[#problems + 1] = label .. ": require failed (" .. tostring(m) .. ")" return nil end
+		return m
+	end
+	local Cosmetics = load(RF, CONFIG.Cosmetics, "ReplicatedFirst." .. table.concat(CONFIG.Cosmetics, "."))
+	local Roles = load(RF, CONFIG.Roles, "ReplicatedFirst." .. table.concat(CONFIG.Roles, "."))
+	local Utils = load(RF, CONFIG.Utils, "ReplicatedFirst.Utils")
+	local ApplyTrail = load(RF, CONFIG.ApplyTrail, "ReplicatedFirst." .. table.concat(CONFIG.ApplyTrail, "."))
+	local Folders = {}
+	for kind, name in pairs(CONFIG.Folders) do
+		Folders[kind] = RS:FindFirstChild(name)
+		if not Folders[kind] then problems[#problems + 1] = "missing ReplicatedStorage." .. name end
+	end
+	local function need(cond, what) if not cond then problems[#problems + 1] = what end end
+	need(type(Cosmetics) == "table" and type(Cosmetics.Outfits) == "table" and type(Cosmetics.Trails) == "table" and type(Cosmetics.Emotes) == "table", "Cosmetics.Outfits/Trails/Emotes")
+	need(type(Roles) == "table", "content.Roles table")
+	need(type(Utils) == "table" and type(Utils.GetRoleData) == "function", "Utils.GetRoleData")
+	need(type(ApplyTrail) == "function", "Utils.ApplyTrail function")
+	if #problems > 0 then error("UTG module: build mismatch -> " .. table.concat(problems, "; "), 0) end
+
+	local EventsRoot = RS:FindFirstChild("Events")
+	local function findEvent(name) return EventsRoot and EventsRoot:FindFirstChild(name, true) end
+	local W = CONFIG.Wheel
+	local evWheel, evStart, evOpen = findEvent(W.Bindable), findEvent(W.Remote), findEvent(W.Open)
+	local invValue = LocalPlayer:FindFirstChild(W.Inventory)
+	local wheelErr
+	if not (hookmetamethod and getnamecallmethod and newcclosure and checkcaller) then wheelErr = "executor has no hookmetamethod/getnamecallmethod/newcclosure/checkcaller"
+	elseif not (evWheel and evWheel:IsA("BindableFunction")) then wheelErr = "Events." .. W.Bindable .. " (BindableFunction) not found"
+	elseif not (evStart and evStart:IsA("RemoteFunction")) then wheelErr = "Events." .. W.Remote .. " (RemoteFunction) not found"
+	elseif not (invValue and invValue:IsA("StringValue")) then wheelErr = "Player." .. W.Inventory .. " (StringValue) not found" end
+	local gshared = (getrenv and getrenv().shared) or shared
+	local moveErr
+	if not (type(gshared) == "table" and type(gshared.multipliers) == "table") then moveErr = "shared.multipliers not found" end
+	local ValuesFolder = resolve(RS, CONFIG.Values)
+	local gmValue = ValuesFolder and ValuesFolder:FindFirstChild(CONFIG.GamemodeValue)
+	local timeValue = ValuesFolder and ValuesFolder:FindFirstChild(CONFIG.TimeValue)
+
+	local function buildCatalog(kind, folder)
+		local cat = { list = {}, byKey = {} }
+		local used = {}
+		local function markUsed(m)
+			local n = typeof(m) == "Instance" and m.Name or (type(m) == "string" and m or nil)
+			if n then used[n] = true end
+		end
+		local function add(key, display, variants)
+			local e = { key = key, display = display, variants = {}, varSet = {} }
+			for _, v in ipairs(variants or {}) do e.variants[#e.variants + 1] = v e.varSet[v] = true end
+			e.search = (key .. " " .. display):lower()
+			cat.list[#cat.list + 1] = e
+			cat.byKey[key] = e
+		end
+		for key, v in pairs(Cosmetics[kind]) do
+			if type(key) == "string" and type(v) == "table" then
+				local vars = {}
+				markUsed(v.Model)
+				if type(v.Variants) == "table" then
+					for vk, vv in pairs(v.Variants) do
+						if type(vk) == "string" then vars[#vars + 1] = vk end
+						if type(vv) == "table" then markUsed(vv.Model) end
+					end
+					table.sort(vars)
+				end
+				add(key, type(v.DisplayName) == "string" and v.DisplayName or key, vars)
+			end
+		end
+		if folder then
+			for _, ch in ipairs(folder:GetChildren()) do
+				if (ch:IsA("Model") or ch:IsA("BasePart")) and not CONFIG.SkipFolderEntries[ch.Name] and not cat.byKey[ch.Name] and not used[ch.Name] then
+					add(ch.Name, ch.Name, nil)
+				end
+			end
+		end
+		table.sort(cat.list, function(a, b) return a.key:lower() < b.key:lower() end)
+		return cat
+	end
+	local Cat = {
+		outfit = buildCatalog("Outfits", Folders.outfit),
+		trail = buildCatalog("Trails", Folders.trail),
+		emote = buildCatalog("Emotes", nil),
+	}
+	local function trim(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end
+	local function filter(cat, q)
+		local out, total = { "-" }, 0
+		for _, e in ipairs(cat.list) do
+			if q == "" or e.search:find(q, 1, true) then
+				total += 1
+				if #out <= CONFIG.ListLimit then out[#out + 1] = e.key end
+			end
+		end
+		return out, total
+	end
+
+	local S = { Enabled = false }
+	local function charOf() return LocalPlayer.Character end
+	local function new(class, props, parent)
+		local o = Instance.new(class)
+		for k, v in pairs(props or {}) do o[k] = v end
+		if parent then o.Parent = parent end
+		return o
+	end
+	local function roleName(p, fallback)
+		local rv = p:FindFirstChild(CONFIG.Role)
+		return rv and tostring(rv.Value) or fallback
+	end
+	local setId = setthreadidentity or setidentity or set_thread_identity
+	local getId = getthreadidentity or getidentity or get_thread_identity
+	local function atIdentity(fn, ...)
+		if not (setId and getId) then return pcall(fn, ...) end
+		local prev = getId()
+		pcall(setId, CONFIG.Identity)
+		local r = table.pack(pcall(fn, ...))
+		pcall(setId, prev)
+		return table.unpack(r, 1, r.n)
+	end
+	local function roleData()
+		local ok, d = atIdentity(Utils.GetRoleData, nil, LocalPlayer)
+		if ok and type(d) == "table" then return d end
+		local pr = LocalPlayer:FindFirstChild("PlayerRole")
+		local base = pr and Roles[pr.Value]
+		return type(base) == "table" and base or nil
+	end
+
+	local ov = {}
+	local function pushAttr(attr)
+		local o = ov[attr]
+		if not o then return end
+		if LocalPlayer:GetAttribute(attr) ~= o.value then LocalPlayer:SetAttribute(attr, o.value) end
+		local c = charOf()
+		if c and c:GetAttribute(attr) ~= nil and c:GetAttribute(attr) ~= o.value then c:SetAttribute(attr, o.value) end
+	end
+	local function override(attr, value)
+		local o = ov[attr]
+		if not o then
+			local c = charOf()
+			o = { p = LocalPlayer:GetAttribute(attr), c = c and c:GetAttribute(attr), char = c }
+			ov[attr] = o
+		end
+		o.value = value
+		pushAttr(attr)
+	end
+	local function release(attr)
+		local o = ov[attr]
+		if not o then return end
+		ov[attr] = nil
+		LocalPlayer:SetAttribute(attr, o.p)
+		local c = charOf()
+		if c and c == o.char and c:GetAttribute(attr) ~= o.c then c:SetAttribute(attr, o.c) end
+	end
+	local function onWrite(attr, inst)
+		local o = ov[attr]
+		if not o or not S.Enabled then return end
+		local v = inst:GetAttribute(attr)
+		if v == o.value then return end
+		if inst == LocalPlayer then o.p = v else o.c = v o.char = inst end
+		task.defer(pushAttr, attr)
+	end
+
+	local Rig = { orig = {}, char = nil, flag = true }
+	local function outfitModel(name, variant)
+		local e = Cosmetics.Outfits[name]
+		local m = type(e) == "table" and e.Model or nil
+		local vv = type(e) == "table" and variant and type(e.Variants) == "table" and e.Variants[variant] or nil
+		if type(vv) == "table" and vv.Model then m = vv.Model end
+		if typeof(m) == "string" then m = Folders.outfit:FindFirstChild(m) end
+		if not m then m = Folders.outfit:FindFirstChild(name) end
+		return typeof(m) == "Instance" and m or nil
+	end
+	local function rigRemember(inst, isLimb)
+		local o = Rig.orig[inst]
+		if not o then
+			o = { T = inst.Transparency }
+			if isLimb then o.Mat = inst.Material o.OT = inst:GetAttribute(CONFIG.OutfitTransparencyAttr) end
+			Rig.orig[inst] = o
+		end
+		return o
+	end
+	local function rigRestoreInst(inst)
+		local o = Rig.orig[inst]
+		if not o then return end
+		Rig.orig[inst] = nil
+		if not inst.Parent then return end
+		if inst.Transparency ~= o.T then inst.Transparency = o.T end
+		if o.Mat then
+			if inst.Material ~= o.Mat then inst.Material = o.Mat end
+			inst:SetAttribute(CONFIG.OutfitTransparencyAttr, o.OT)
+		end
+	end
+	local function rigRestorePart(part)
+		for _, ch in ipairs(part:GetChildren()) do rigRestoreInst(ch) end
+		rigRestoreInst(part)
+	end
+	local function rigRestore()
+		for inst in pairs(table.clone(Rig.orig)) do rigRestoreInst(inst) end
+		table.clear(Rig.orig)
+	end
+	local function rigApply()
+		local c = charOf()
+		if Rig.char ~= c then table.clear(Rig.orig) Rig.char = c end
+		local oo = ov[A.Outfit]
+		local model
+		if S.Enabled and F.vc_rig ~= false and c and oo and oo.value then
+			local vo = ov[A.OutfitVariant]
+			model = outfitModel(oo.value, vo and vo.value)
+		end
+		if not model then return rigRestore() end
+		for _, part in ipairs(c:GetChildren()) do
+			if part:IsA("BasePart") and CONFIG.Limbs[part.Name] then
+				local src = model:FindFirstChild(part.Name)
+				if src and src:IsA("BasePart") then
+					local rec = rigRemember(part, true)
+					rec.wT, rec.wMat = src.Transparency, src.Material
+					if part.Transparency ~= src.Transparency then part.Transparency = src.Transparency end
+					if part.Material ~= src.Material then part.Material = src.Material end
+					local ot = src.Transparency ~= 0 and src.Transparency or nil
+					if part:GetAttribute(CONFIG.OutfitTransparencyAttr) ~= ot then part:SetAttribute(CONFIG.OutfitTransparencyAttr, ot) end
+					for _, ch in ipairs(part:GetChildren()) do
+						if ch:IsA("Decal") or ch:IsA("Texture") then
+							local dr = rigRemember(ch, false)
+							dr.wT = src.Transparency
+							if ch.Transparency ~= src.Transparency then ch.Transparency = src.Transparency end
+						end
+					end
+				else
+					rigRestorePart(part)
+				end
+			end
+		end
+	end
+	local function rigVerify()
+		local flag = F.vc_rig ~= false
+		if flag ~= Rig.flag then Rig.flag = flag return rigApply() end
+		for inst, o in pairs(Rig.orig) do
+			if inst.Parent then
+				if o.wT ~= nil and inst.Transparency == o.T and o.wT ~= o.T then inst.Transparency = o.wT end
+				if o.wMat and inst.Material == o.Mat and o.wMat ~= o.Mat then inst.Material = o.wMat end
+			end
+		end
+	end
+
+	local trailFails = 0
+	local function applyTrailNow()
+		local c = charOf()
+		if not (c and c.Parent and c:FindFirstChild("Torso")) or c:GetAttribute(CONFIG.EmoteAttr) then return end
+		local data = roleData()
+		if not data then return end
+		local name = c:GetAttribute(A.Trail) or LocalPlayer:GetAttribute(A.Trail)
+		local variant = c:GetAttribute(A.TrailVariant) or LocalPlayer:GetAttribute(A.TrailVariant)
+		local ok, err = atIdentity(ApplyTrail, c, name, data, variant)
+		if not ok then
+			trailFails += 1
+			Log("ApplyTrail failed: " .. tostring(err))
+		end
+	end
+
+	local infoSet = {}
+	local function wantOf(id)
+		local name = F["vc_" .. id]
+		local e = type(name) == "string" and Cat[id].byKey[name] or nil
+		if not e then return nil end
+		local variant = F["vc_" .. id .. "_variant"]
+		if type(variant) ~= "string" or not e.varSet[variant] then variant = nil end
+		return name, variant
+	end
+	local function refreshInfo()
+		local function text(attrName, varAttr)
+			local o, ov2 = ov[attrName], ov[varAttr]
+			if not o or o.value == nil then return "-" end
+			return ov2 and ov2.value and (o.value .. " (" .. ov2.value .. ")") or o.value
+		end
+		if infoSet.outfit then infoSet.outfit(text(A.Outfit, A.OutfitVariant)) end
+		if infoSet.trail then infoSet.trail(text(A.Trail, A.TrailVariant)) end
+	end
+	local function applyKind(id)
+		if not S.Enabled then return refreshInfo() end
+		local name, variant = wantOf(id)
+		local nameAttr, varAttr = id == "outfit" and A.Outfit or A.Trail, id == "outfit" and A.OutfitVariant or A.TrailVariant
+		local hadTrail = ov[A.Trail] ~= nil
+		if name then override(nameAttr, name) override(varAttr, variant) else release(nameAttr) release(varAttr) end
+		if id == "outfit" and not name then task.defer(rigApply) end
+		if id == "trail" and (name or hadTrail) then trailFails = 0 applyTrailNow() end
+		refreshInfo()
+	end
+
+	local E = { name = nil, char = nil, t0 = 0 }
+	local function emoteStop()
+		local c = E.char
+		if E.name and c and c.Parent and c:GetAttribute(CONFIG.EmoteAttr) == E.name then
+			c:SetAttribute(CONFIG.EmoteAttr, nil)
+			c:SetAttribute(CONFIG.EmoteStartAttr, nil)
+		end
+		E.name, E.char = nil, nil
+		if infoSet.emote then infoSet.emote("-") end
+	end
+	local function emotePlay(name)
+		if not S.Enabled then Log("enable the module first") return end
+		local c = charOf()
+		if not (c and c.Parent and Cat.emote.byKey[name]) then return end
+		local cur = c:GetAttribute(CONFIG.EmoteAttr)
+		if cur and cur ~= E.name then Log("a game emote is playing, stop it first") return end
+		c:SetAttribute(CONFIG.EmoteStartAttr, workspace:GetServerTimeNow())
+		c:SetAttribute(CONFIG.EmoteAttr, name)
+		E.name, E.char, E.t0 = name, c, os.clock()
+		if infoSet.emote then infoSet.emote(name) end
+	end
+	local function emoteTick()
+		local name, c = E.name, E.char
+		if not name then return end
+		if not (c and c.Parent and c == charOf()) or c:GetAttribute(CONFIG.EmoteAttr) ~= name then
+			E.name, E.char = nil, nil
+			if infoSet.emote then infoSet.emote("-") end
+			return
+		end
+		local age = os.clock() - E.t0
+		if age < 0.6 then return end
+		if F.vc_emote_cancel then
+			local h = c:FindFirstChildOfClass("Humanoid")
+			if h and (h.MoveDirection.Magnitude > 0.1 or h:GetState() == Enum.HumanoidStateType.Jumping) then return emoteStop() end
+		end
+		local pv = c:FindFirstChild("EmotePuppet")
+		local rig = pv and pv.Value
+		local hum = rig and rig:FindFirstChildOfClass("Humanoid")
+		local an = hum and hum:FindFirstChildOfClass("Animator")
+		if age > 1.5 and not (an and #an:GetPlayingAnimationTracks() > 0) then emoteStop() end
+	end
+	local function selectedEmote()
+		local n = F.vc_emote
+		return type(n) == "string" and Cat.emote.byKey[n] and n or nil
+	end
+	local function toggleEmote()
+		if E.name then return emoteStop() end
+		local n = selectedEmote()
+		if n then emotePlay(n) else Log("pick an emote first") end
+	end
+
+	local SLOTS = W.Slots
+	local loadout = {}
+	local slotInfo = {}
+	local function slotKey(i) return "utg_slot" .. i end
+	for i = 1, SLOTS do Register(slotKey(i), "-") end
+	local function refreshSlots()
+		table.clear(loadout)
+		for i = 1, SLOTS do
+			local v = F[slotKey(i)]
+			if type(v) == "string" and Cat.emote.byKey[v] then loadout[i] = v end
+			if slotInfo[i] then slotInfo[i](loadout[i] and Cat.emote.byKey[loadout[i]].display or "-") end
+		end
+	end
+	local function assignSlot(i, key)
+		F[slotKey(i)] = key or "-"
+		refreshSlots()
+	end
+	if Bind then
+		for i = 1, SLOTS do
+			Bind(slotKey(i), function(v) F[slotKey(i)] = type(v) == "string" and v or "-" refreshSlots() end)
+		end
+	end
+
+	local function patchWheel()
+		if not next(loadout) then return end
+		local raw = invValue.Value
+		local ok, d = pcall(function() return HttpService:JSONDecode(raw) end)
+		if not ok or type(d) ~= "table" then d = {} end
+		if type(d.Equipped) ~= "table" then d.Equipped = {} end
+		local em = {}
+		if type(d.Equipped.Emotes) == "table" then for k, v in pairs(d.Equipped.Emotes) do em[tostring(k)] = v end end
+		for slot, key in pairs(loadout) do em[tostring(slot)] = key end
+		d.Equipped.Emotes = em
+		local patched = HttpService:JSONEncode(d)
+		local saved = {}
+		for _, a in ipairs(W.MoreAttrs) do saved[a] = LocalPlayer:GetAttribute(a) end
+		invValue.Value = patched
+		for _, a in ipairs(W.MoreAttrs) do LocalPlayer:SetAttribute(a, true) end
+		task.defer(function()
+			if invValue.Value == patched then invValue.Value = raw end
+			for a, v in pairs(saved) do LocalPlayer:SetAttribute(a, v) end
+		end)
+	end
+	local function onNamecall(self, method, ...)
+		if not (S.Enabled and F.utg_wheel) then return false end
+		if method == "Invoke" and self == evWheel then
+			pcall(patchWheel)
+			return false
+		elseif method == "InvokeServer" and self == evStart then
+			local b = ...
+			if typeof(b) == "buffer" then
+				local key = loadout[buffer.readu8(b, 0)]
+				if key then emotePlay(key) return true, nil end
+			elseif b == nil and E.name then
+				emoteStop()
+				return true, nil
+			end
+		end
+		return false
+	end
+	local function setHook(fn)
+		local box = genv.__flowedUTGHook
+		if not box then
+			if not fn then return end
+			box = { fn = nil }
+			local old
+			old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+				local f = box.fn
+				if f and not checkcaller() then
+					local m = getnamecallmethod()
+					if m == "Invoke" or m == "InvokeServer" then
+						local ok, handled, ret = pcall(f, self, m, ...)
+						if ok and handled then return ret end
+						if setnamecallmethod then setnamecallmethod(m) end
+					end
+				end
+				return old(self, ...)
+			end))
+			genv.__flowedUTGHook = box
+		end
+		box.fn = fn
+	end
+
+	local BG, LINE, ACC = Color3.fromRGB(25, 25, 25), Color3.fromRGB(45, 45, 45), Color3.fromRGB(125, 142, 64)
+	local gui = new("ScreenGui", { Name = "FlowedUTG", ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 997, IgnoreGuiInset = true })
+	if not pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end) or not gui.Parent then gui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+	local hud = new("Frame", { Name = "HUD", Position = UDim2.fromOffset(12, 96), Size = UDim2.fromOffset(250, 90), BackgroundColor3 = BG, BorderSizePixel = 0, Active = true, Visible = false }, gui)
+	new("UICorner", { CornerRadius = UDim.new(0, 5) }, hud) new("UIStroke", { Color = LINE }, hud)
+	new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingTop = UDim.new(0, 5), PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 5) }, hud)
+	new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, hud)
+	local function hudLine(order, color)
+		return new("TextLabel", { Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1, Font = Enum.Font.Code, TextSize = 13, TextColor3 = color or Color3.new(1, 1, 1), TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = order, Text = "" }, hud)
+	end
+	local hMode, hRole, hTime, hNear = hudLine(1, ACC), hudLine(2), hudLine(3), hudLine(4)
+	local hudConns = {}
+	do
+		local dragging, ds, sp = false, nil, nil
+		hudConns[#hudConns + 1] = hud.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 then dragging, ds, sp = true, i.Position, hud.Position end end)
+		hudConns[#hudConns + 1] = UIS.InputChanged:Connect(function(i) if dragging and i.UserInputType == Enum.UserInputType.MouseMovement then local d = i.Position - ds hud.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X, sp.Y.Scale, sp.Y.Offset + d.Y) end end)
+		hudConns[#hudConns + 1] = UIS.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end end)
+		for _, c in ipairs(hudConns) do pcall(Track, c) end
+	end
+	local function fmtTime(t) t = math.max(0, math.floor(tonumber(t) or 0)) return ("%d:%02d"):format(t // 60, t % 60) end
+
+	local function espColor(p)
+		if F.utg_esp_color_mode == 0 then
+			local c = p:GetAttribute(CONFIG.RoleColorAttr)
+			if typeof(c) == "Color3" then return c end
+			return Color3.new(1, 1, 1)
+		end
+		return F.utg_esp_color
+	end
+
+	local function fxStop() hud.Visible = false end
+	local function fxStep()
+		if F.utg_hud ~= true then return fxStop() end
+		hud.Visible = true
+		local myChar = charOf()
+		local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+		local nearest, nearDist
+		for _, p in ipairs(Players:GetPlayers()) do
+			local char = p ~= LocalPlayer and p.Character
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			if myRoot and root and hum and hum.Health > 0 then
+				local dist = (root.Position - myRoot.Position).Magnitude
+				if dist < (nearDist or math.huge) then nearest, nearDist = p, dist end
+			end
+		end
+		hMode.Text = "Mode: " .. (gmValue and tostring(gmValue.Value) or "-")
+		hRole.Text = "Role: " .. roleName(LocalPlayer, "-")
+		hTime.Text = "Timer: " .. (timeValue and fmtTime(timeValue.Value) or "-")
+		hNear.Text = nearest and ("Nearest: %s  %dm  (%s)"):format(nearest.Name, math.floor(nearDist + 0.5), roleName(nearest, "?")) or "Nearest: -"
+	end
+
+	local Mv = { tbl = nil, orig = {} }
+	local ABSENT = {}
+	local MOVE_DEFS = {
+		{ "utg_fly", "EnableFlying", true },
+		{ "utg_paraglide", "EnableParagliding", true },
+		{ "utg_wallrun", "EnableWallrunning", true },
+		{ "utg_infslide", "InfiniteSlides", true },
+		{ "utg_speed_on", "RunSpeedMultiplier", "utg_speed" },
+		{ "utg_speed_on", "WalkSpeedMultiplier", "utg_speed" },
+		{ "utg_jump_on", "JumpPowerMultiplier", "utg_jump" },
+		{ "utg_grav_on", "GravityMultiplier", "utg_grav" },
+		{ "utg_range_on", "RangeMultiplier", "utg_range" },
+	}
+	local function moveRestore()
+		local t = Mv.tbl
+		if t then for k, v in pairs(Mv.orig) do if v == ABSENT then t[k] = nil else t[k] = v end end end
+		Mv.tbl, Mv.orig = nil, {}
+	end
+	local function moveStep()
+		if moveErr then return end
+		if next(Mv.orig) == nil then
+			local any = false
+			for _, d in ipairs(MOVE_DEFS) do if F[d[1]] == true then any = true break end end
+			if not any then return end
+		end
+		local t = gshared.multipliers
+		if type(t) ~= "table" then return end
+		if t ~= Mv.tbl then Mv.tbl, Mv.orig = t, {} end
+		for _, d in ipairs(MOVE_DEFS) do
+			local flag, key, val = d[1], d[2], d[3]
+			if type(val) == "string" then val = F[val] end
+			if F[flag] == true then
+				if Mv.orig[key] == nil then
+					if t[key] == nil then Mv.orig[key] = ABSENT else Mv.orig[key] = t[key] end
+				end
+				t[key] = val
+			elseif Mv.orig[key] ~= nil then
+				local o = Mv.orig[key]
+				if o == ABSENT then t[key] = nil else t[key] = o end
+				Mv.orig[key] = nil
+			end
+		end
+	end
+
+	local HB = { tracked = {} }
+	local function hbRestore(part)
+		local o = HB.tracked[part]
+		if not o then return end
+		HB.tracked[part] = nil
+		if part.Parent then
+			part.Size, part.Transparency, part.CanCollide = o.size, o.transp, o.collide
+		end
+	end
+	local function hbRestoreAll()
+		for part in pairs(table.clone(HB.tracked)) do hbRestore(part) end
+	end
+	local function hbStep()
+		if not (S.Enabled and F.utg_hb == true) then
+			if next(HB.tracked) then hbRestoreAll() end
+			return
+		end
+		local partName = F.utg_hb_part
+		if type(partName) ~= "string" or partName == "" then partName = CONFIG.Hitbox.Parts[1] end
+		local size = Vector3.one * (tonumber(F.utg_hb_size) or 10)
+		local transp = tonumber(F.utg_hb_transp) or 1
+		local skipRole = F.utg_hb_team == true and roleName(LocalPlayer, "") or nil
+		local ffCheck = F.utg_hb_ff == true
+		local want = {}
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= LocalPlayer then
+				local char = p.Character
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+				local part = hum and hum.Health > 0 and char:FindFirstChild(partName) or nil
+				if part and part:IsA("BasePart")
+					and not (ffCheck and char:FindFirstChildOfClass("ForceField"))
+					and not (skipRole and roleName(p, "?") == skipRole) then
+					want[part] = true
+					local o = HB.tracked[part]
+					if not o then
+						o = { size = part.Size, transp = part.Transparency, collide = part.CanCollide }
+						HB.tracked[part] = o
+					end
+					if part.Size ~= size then part.Size = size end
+					if part.Transparency ~= transp then part.Transparency = transp end
+					if part.CanCollide then part.CanCollide = false end
+				end
+			end
+		end
+		for part in pairs(HB.tracked) do
+			if not want[part] then hbRestore(part) end
+		end
+	end
+
+	local function originalSize(part)
+		local o = HB.tracked[part]
+		return o and o.size or part.Size
+	end
+
+	local CS = { char = nil, hum = nil, root = nil }
+	local function csStep(dt)
+		if F.utg_cfs ~= true then return end
+		local c = LocalPlayer.Character
+		if c ~= CS.char or not (CS.hum and CS.root) then
+			CS.char = c
+			CS.hum = c and c:FindFirstChildOfClass("Humanoid")
+			CS.root = c and c:FindFirstChild("HumanoidRootPart")
+		end
+		local hum, root = CS.hum, CS.root
+		if not (hum and root and root.Parent and hum.Health > 0) then return end
+		if c:GetAttribute(CONFIG.RagdollAttr) then return end
+		local dir = hum.MoveDirection
+		if dir.Magnitude > 0 then
+			root.CFrame += dir * ((tonumber(F.utg_cfs_speed) or 1) / 10) * math.min(dt * 60, 3)
+		end
+	end
+
+	local function arStep()
+		if F.utg_ar ~= true then return end
+		local cam = Workspace.CurrentCamera
+		if not cam then return end
+		local y = math.clamp(tonumber(F.utg_ar_val) or 1, 0.1, 1)
+		cam.CFrame = cam.CFrame * CFrame.new(0, 0, 0, 1, 0, 0, 0, y, 0, 0, 0, 1)
+	end
+	local function arBind(on)
+		pcall(RunService.UnbindFromRenderStep, RunService, CONFIG.AspectBindName)
+		if on then
+			RunService:BindToRenderStep(CONFIG.AspectBindName, Enum.RenderPriority.Camera.Value + CONFIG.AspectPriorityOffset, arStep)
+		end
+	end
+
+	local charConns, ownConns = {}, {}
+	local function own(c) ownConns[#ownConns + 1] = c return c end
+	local function watchChar(c)
+		for _, cn in ipairs(charConns) do pcall(function() cn:Disconnect() end) end
+		table.clear(charConns)
+		if not c then return end
+		for _, attr in pairs(A) do
+			charConns[#charConns + 1] = c:GetAttributeChangedSignal(attr):Connect(safe(function() onWrite(attr, c) end))
+		end
+		for _, attr in ipairs(CONFIG.OutfitBuiltAttrs) do
+			charConns[#charConns + 1] = c:GetAttributeChangedSignal(attr):Connect(safe(function() task.defer(rigApply) end))
+		end
+	end
+	for _, attr in pairs(A) do
+		own(connect(LocalPlayer:GetAttributeChangedSignal(attr), function() onWrite(attr, LocalPlayer) end))
+	end
+	watchChar(charOf())
+	own(connect(LocalPlayer.CharacterAdded, function(c)
+		watchChar(c)
+		E.name, E.char = nil, nil
+		if not S.Enabled then return end
+		c:WaitForChild("Torso", 10)
+		task.wait(0.6)
+		if not S.Enabled or charOf() ~= c then return end
+		for attr, o in pairs(ov) do o.c, o.char = c:GetAttribute(attr), c pushAttr(attr) end
+		trailFails = 0
+		if ov[A.Trail] then applyTrailNow() end
+		rigApply()
+	end))
+	own(connect(LocalPlayer.Idled, function()
+		if not (S.Enabled and F.utg_afk) then return end
+		local ok, vu = pcall(function() return game:GetService("VirtualUser") end)
+		if ok and vu then pcall(function() vu:CaptureController() vu:ClickButton2(Vector2.new()) end) end
+	end))
+	local accTrail, accEmote, accFx, accHb = 0, 0, 0, 0
+	own(connect(RunService.Heartbeat, function(dt)
+		if not S.Enabled then return end
+		accEmote += dt accTrail += dt accFx += dt accHb += dt
+		if accEmote >= 0.1 then accEmote = 0 emoteTick() end
+		if accFx >= 0.1 then accFx = 0 fxStep() end
+		if accHb >= CONFIG.Hitbox.Interval then accHb = 0 hbStep() end
+		moveStep()
+		if accTrail >= 0.5 then
+			accTrail = 0
+			rigVerify()
+			local o, c = ov[A.Trail], charOf()
+			if o and trailFails < 3 and c and c:FindFirstChild("Torso") and not c:GetAttribute(CONFIG.EmoteAttr) and c:GetAttribute(CONFIG.TrailLastAttr) ~= o.value then
+				applyTrailNow()
+			end
+		end
+	end))
+	own(connect(RunService.RenderStepped, function(dt)
+		if S.Enabled then csStep(dt) end
+	end))
+	local function keyMatches(input, s)
+		if type(s) ~= "string" or s == "" then return false end
+		local kind, name = s:match("^(%w+):(%w+)$")
+		if kind == "KeyCode" then return input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode.Name == name end
+		if kind == "UserInputType" then return input.UserInputType.Name == name end
+		return false
+	end
+	own(connect(UIS.InputBegan, function(input, processed)
+		if processed or UIS:GetFocusedTextBox() then return end
+		if keyMatches(input, F.vc_emote_key) then toggleEmote() end
+	end))
+
+	local pickers = {}
+	local function picker(sec, id, label, withVariants)
+		local obj = { id = id }
+		local cat = Cat[id]
+		local search = sec:TextBox("Search " .. label:lower() .. "...")
+		local count = sec:Label("")
+		local function onPick()
+			if obj.vdd then obj.syncVariants() end
+			if id == "emote" then return end
+			applyKind(id)
+		end
+		obj.dd = sec:Dropdown(label, "vc_" .. id, { "-" }, { byName = true, default = "-", onSelect = onPick })
+		if withVariants then
+			obj.vdd = sec:Dropdown("Variant", "vc_" .. id .. "_variant", { "-" }, { byName = true, default = "-", onSelect = function() applyKind(id) end })
+		end
+		function obj.fill()
+			local options, total = filter(cat, trim(search.Text):lower())
+			count.Text = ("Showing %d of %d"):format(#options - 1, total)
+			obj.dd:SetOptions(options)
+		end
+		function obj.syncVariants()
+			if not obj.vdd then return end
+			local e = cat.byKey[F["vc_" .. id]]
+			local opts = { "-" }
+			if e then for _, v in ipairs(e.variants) do opts[#opts + 1] = v end end
+			obj.vdd:SetOptions(opts)
+			if not (e and e.varSet[F["vc_" .. id .. "_variant"]]) then obj.vdd:Set("-") end
+		end
+		function obj.choose(key)
+			obj.dd:Set(key)
+			onPick()
+		end
+		local token = 0
+		own(connect(search:GetPropertyChangedSignal("Text"), function()
+			token += 1
+			local my = token
+			task.delay(0.15, safe(function() if my == token then obj.fill() end end))
+		end))
+		function obj.random()
+			local e = cat.list[math.random(#cat.list)]
+			if e then obj.choose(e.key) end
+		end
+		pickers[id] = obj
+		return obj
+	end
+
+	Panel:Label("Client-side only: other players do not see it. Turn the module on, then pick.")
+	local outfitSec = VisualsPanel:CollapsingHeader("Outfit", true)
+	local outfit = picker(outfitSec, "outfit", "Outfit", true)
+	outfitSec:Toggle("Match body (rig)", "vc_rig", nil, true)
+	outfitSec:Button("Random outfit", function() outfit.random() end)
+	outfitSec:Button("Reset outfit", function() outfit.choose("-") end)
+
+	local trailSec = VisualsPanel:CollapsingHeader("Trail", true)
+	local trail = picker(trailSec, "trail", "Trail", true)
+	trailSec:Button("Random trail", function() trail.random() end)
+	trailSec:Button("Reset trail", function() trail.choose("-") end)
+
+	local ESPLib = ctx.ESPLib
+	if not ESPLib then
+		assert(loadstring and readfile, "ESP: executor has no loadstring/readfile")
+		ESPLib = loadstring(readfile(ctx.ESPPath or "#/Morbity/esp.lua"))()
+	end
+	local espSource
+	local espHandle = ESPLib.Attach(ctx, Panel, "utg", function(add) if espSource then espSource(add) end end)
+	espSource = function(add)
+		local skipSame = F.utg_esp_same == true
+		local myRole = skipSame and roleName(LocalPlayer, "") or nil
+		for _, p in ipairs(Players:GetPlayers()) do
+			local char = p ~= LocalPlayer and p.Character
+			if char and char:FindFirstChild("HumanoidRootPart") then
+				local role = roleName(p, "?")
+				if not (skipSame and role == myRole) then
+					add(char, {
+						name = p.DisplayName ~= "" and p.DisplayName or p.Name,
+						color = espColor(p),
+						info = F.utg_esp_role and function() return roleName(p, "?") end or nil,
+						sizeOf = originalSize, -- the box ignores our own hitbox resize
+					})
+				end
+			end
+		end
+	end
+	Panel:Label("Player ESP filters")
+	if ctx.ESP then
+		Panel:Toggle("Enable ESP", "uesp_enable", nil, false)
+	end
+	Panel:Toggle("Role", "utg_esp_role", nil, true)
+	Panel:Toggle("Skip players with my role", "utg_esp_same", nil, false)
+	Panel:Dropdown("Color", "utg_esp_color_mode", { "Role color", "Fixed" }, { default = 0 })
+	Panel:Color("Fixed color", "utg_esp_color", Color3.fromRGB(125, 142, 64))
+
+	MiscPanel:Label("Misc")
+	local miscSec = MiscPanel
+	miscSec:Toggle("Info HUD (mode / role / timer / nearest)", "utg_hud", nil, true)
+	miscSec:Toggle("Anti-AFK", "utg_afk", nil, true)
+
+	local arSec = MiscPanel:CollapsingHeader("Aspect ratio", true)
+	arSec:Label("Vertical camera stretch. Lower value = wider picture.")
+	arSec:Toggle("Enable", "utg_ar", nil, false)
+	arSec:Slider("Stretch", "utg_ar_val", 0.3, 1, 2, 0.75)
+
+	local hbSec = PlayerPanel:CollapsingHeader("Hitbox Extender", true)
+	hbSec:Label("Local resize of other players' parts. Server-side hit registration is not verified.")
+	hbSec:Toggle("Enable", "utg_hb", nil, false)
+	hbSec:Dropdown("Target part", "utg_hb_part", table.clone(CONFIG.Hitbox.Parts), { byName = true, default = CONFIG.Hitbox.Parts[1] })
+	hbSec:Slider("Size", "utg_hb_size", 2, 50, 1, 10)
+	hbSec:Slider("Transparency", "utg_hb_transp", 0, 1, 1, 1)
+	hbSec:Toggle("Skip players with my role", "utg_hb_team", nil, true)
+	hbSec:Toggle("Skip players with ForceField", "utg_hb_ff", nil, true)
+
+	local emoteSec = VisualsPanelR:CollapsingHeader("Emote", true)
+	local emote = picker(emoteSec, "emote", "Emote", false)
+	emoteSec:Button("Play / stop emote", toggleEmote)
+	emoteSec:Keybind("Emote key", "vc_emote_key")
+	emoteSec:Toggle("Stop on move / jump", "vc_emote_cancel", nil, true)
+	emoteSec:Button("Random emote", function() emote.random() end)
+
+	local wheelSec = VisualsPanelR:CollapsingHeader("Emote wheel (G)", true)
+	if wheelErr then
+		wheelSec:Label("Wheel loadout unavailable: " .. wheelErr)
+	else
+		wheelSec:Label("Pick an emote above, choose a slot, press Assign. Then open the game's wheel as usual.")
+	end
+	wheelSec:Toggle("Custom wheel loadout", "utg_wheel", nil, true)
+	local slotNames = {}
+	for i = 1, SLOTS do slotNames[i] = "Slot " .. i end
+	wheelSec:Dropdown("Slot", "utg_slot_sel", slotNames, { default = 0 })
+	wheelSec:Button("Assign picked emote to slot", function()
+		local n = selectedEmote()
+		if n then assignSlot((F.utg_slot_sel or 0) + 1, n) else Log("pick an emote first") end
+	end)
+	wheelSec:Button("Clear slot", function() assignSlot((F.utg_slot_sel or 0) + 1, nil) end)
+	wheelSec:Button("Fill empty slots randomly", function()
+		for i = 1, SLOTS do
+			if not loadout[i] then local e = Cat.emote.list[math.random(#Cat.emote.list)] if e then F[slotKey(i)] = e.key end end
+		end
+		refreshSlots()
+	end)
+	wheelSec:Button("Clear all slots", function() for i = 1, SLOTS do F[slotKey(i)] = "-" end refreshSlots() end)
+	wheelSec:Button("Open wheel", function() if evOpen then evOpen:Fire() end end)
+	for i = 1, SLOTS do slotInfo[i] = wheelSec:Info("Slot " .. i .. " :", "-") end
+
+	MiscPanelR:Label("Active")
+	local infoSec = MiscPanelR
+	infoSet.outfit = infoSec:Info("Outfit :", "-")
+	infoSet.trail = infoSec:Info("Trail :", "-")
+	infoSet.emote = infoSec:Info("Emote :", "-")
+
+	PlayerPanelR:Label("Movement (client tuning)")
+	local moveSec = PlayerPanelR
+	moveSec:Label(moveErr and ("Unavailable: " .. moveErr) or "Writes the game's own movement flags. Server-side checks are not verified.")
+	moveSec:Toggle("Flying (double-tap jump)", "utg_fly", nil, false)
+	moveSec:Toggle("Paraglide", "utg_paraglide", nil, false)
+	moveSec:Toggle("Wallrun", "utg_wallrun", nil, false)
+	moveSec:Toggle("Infinite slides", "utg_infslide", nil, false)
+	moveSec:Toggle("Speed multiplier", "utg_speed_on", nil, false)
+	moveSec:Slider("Speed x", "utg_speed", 0.5, 3, 2, 1.25)
+	moveSec:Toggle("Jump multiplier", "utg_jump_on", nil, false)
+	moveSec:Slider("Jump x", "utg_jump", 0.5, 3, 2, 1.5)
+	moveSec:Toggle("Gravity multiplier", "utg_grav_on", nil, false)
+	moveSec:Slider("Gravity x", "utg_grav", 0.1, 1.5, 2, 0.6)
+	moveSec:Toggle("Tag range multiplier", "utg_range_on", nil, false)
+	moveSec:Slider("Tag range x", "utg_range", 1, 2.5, 2, 1.5)
+	moveSec:Toggle("CFrame speed", "utg_cfs", nil, false)
+	moveSec:Slider("CFrame speed x", "utg_cfs_speed", 0.1, 10, 1, 1)
+
+	VisualsPanelR:Button("Reset all (outfit / trail / emote)", function()
+		emoteStop()
+		outfit.choose("-")
+		trail.choose("-")
+	end)
+
+	for _, p in pairs(pickers) do p.fill() p.syncVariants() end
+	refreshSlots()
+
+-- Viewmodel (first person): camera, arm visibility, arm look, arm position
+	local VM = (function()
+		local BIND = "FlowedUTG_Viewmodel"
+		local ARMS = {
+			{ part = "Right Arm", outfit = "OutfitRight Arm", joint = "Right Shoulder", side = 1 },
+			{ part = "Left Arm", outfit = "OutfitLeft Arm", joint = "Left Shoulder", side = -1 },
+		}
+		local camMode = resolve(LocalPlayer, { "PlayerScripts", "values", "CameraMode" })
+		local transition = camMode and camMode:FindFirstChild("TransitionTransparency")
+		local err
+		if not transition then err = "PlayerScripts.values.CameraMode.TransitionTransparency not found"
+		elseif type(gshared) ~= "table" then err = "game shared table not found" end
+
+		local looks, joints, shown = {}, {}, {}
+		local lastCF, lastFov
+
+		local function set(store, inst, prop, value)
+			local props = store[inst]
+			if not props then props = {} store[inst] = props end
+			local r = props[prop]
+			if not r then r = { orig = inst[prop] } props[prop] = r
+			elseif inst[prop] ~= r.last then r.orig = inst[prop] end -- the game wrote it: new original
+			inst[prop] = value
+			r.last = inst[prop]
+		end
+		local function release(store)
+			for inst, props in pairs(store) do
+				if inst.Parent then
+					for prop, r in pairs(props) do
+						if inst[prop] == r.last then inst[prop] = r.orig end
+					end
+				end
+			end
+			table.clear(store)
+		end
+
+		local function firstPerson()
+			local c = charOf()
+			local hum = c and c:FindFirstChildOfClass("Humanoid")
+			local m = gshared.multipliers
+			if not (hum and hum.Health > 0 and m and gshared.options) then return false end
+			if gshared.playerDeathRagdoll or gshared.playMode ~= nil or m.ForceThirdPerson then return false end
+			if m.ForceFirstPerson then return true end
+			return camMode.Value == true and transition.Value >= 1
+		end
+		-- in third person the game keeps LocalTransparencyModifier at 0
+		local function releaseShown(fp)
+			for inst, orig in pairs(shown) do
+				if inst.Parent then inst.LocalTransparencyModifier = fp and orig or 0 end
+			end
+			table.clear(shown)
+		end
+		local function num(key, default) return tonumber(F[key]) or default end
+
+		local function cameraStep(fp)
+			local cam = Workspace.CurrentCamera
+			if not (fp and cam) then return end
+			-- the game rewrites FOV and CFrame every frame; skip if our last write is still there
+			if F.utg_vm_fov_on == true and cam.FieldOfView ~= lastFov then
+				local base = gshared.multipliers.CameraFieldOfView or gshared.options.Display.FieldOfView or 120
+				cam.FieldOfView = math.clamp(cam.FieldOfView * num("utg_vm_fov", 100) / base, 1, 120) -- keeps binocular zoom
+				lastFov = cam.FieldOfView
+			end
+			local x, y, z, roll = num("utg_vm_cx", 0), num("utg_vm_cy", 0), num("utg_vm_cz", 0), num("utg_vm_roll", 0)
+			if (x ~= 0 or y ~= 0 or z ~= 0 or roll ~= 0) and cam.CFrame ~= lastCF then
+				cam.CFrame = cam.CFrame * CFrame.new(x, y, z) * CFrame.Angles(0, 0, math.rad(roll))
+				lastCF = cam.CFrame
+			end
+		end
+
+		local function armsStep(fp)
+			local c = charOf()
+			if not (fp and c) then
+				releaseShown(fp)
+				release(looks)
+				release(joints)
+				return
+			end
+			local show = F.utg_vm_show == true
+			local recolor = F.utg_vm_color_on == true and typeof(F.utg_vm_color) == "Color3"
+			local material = F.utg_vm_mat
+			local restyle = type(material) == "string" and material ~= "Original"
+			if not show then releaseShown(true) end
+			if not (recolor or restyle) then release(looks) end
+			local move = F.utg_vm_move == true
+			if not move then release(joints) end
+			local torso = c:FindFirstChild("Torso")
+			local outfit = c:FindFirstChild("Outfit")
+
+			for _, arm in ipairs(ARMS) do
+				local list = {}
+				local base = c:FindFirstChild(arm.part)
+				if base then
+					list[1] = base
+					for _, d in ipairs(base:GetDescendants()) do list[#list + 1] = d end
+				end
+				local folder = outfit and outfit:FindFirstChild(arm.outfit)
+				if folder then
+					for _, d in ipairs(folder:GetDescendants()) do list[#list + 1] = d end
+				end
+				for _, inst in ipairs(list) do
+					local isPart = inst:IsA("BasePart")
+					if show and (isPart or inst:IsA("Decal")) then
+						if shown[inst] == nil then shown[inst] = inst.LocalTransparencyModifier end
+						inst.LocalTransparencyModifier = num("utg_vm_transp", 0)
+					end
+					if isPart and inst.Transparency < 1 then
+						if recolor then set(looks, inst, "Color", F.utg_vm_color)
+						elseif looks[inst] and looks[inst].Color then inst.Color = looks[inst].Color.orig looks[inst].Color = nil end
+						if restyle then set(looks, inst, "Material", Enum.Material[material])
+						elseif looks[inst] and looks[inst].Material then inst.Material = looks[inst].Material.orig looks[inst].Material = nil end
+					end
+				end
+				local joint = move and torso and torso:FindFirstChild(arm.joint)
+				if joint then
+					local rec = joints[joint] and joints[joint].C0
+					local c0 = joint.C0
+					if rec and c0 == rec.last then c0 = rec.orig end
+					local pos = c0.Position + Vector3.new(num("utg_vm_ax", 0) * arm.side, num("utg_vm_ay", 0), -num("utg_vm_az", 0))
+					local turn = CFrame.Angles(math.rad(num("utg_vm_pitch", 0)), math.rad(num("utg_vm_yaw", 0)) * arm.side, math.rad(num("utg_vm_spread", 0)) * arm.side)
+					set(joints, joint, "C0", CFrame.new(pos) * turn * c0.Rotation)
+				end
+			end
+		end
+
+		local function step()
+			local fp = firstPerson()
+			cameraStep(fp)
+			armsStep(fp)
+		end
+
+		local function bind(on)
+			if err then return end
+			pcall(RunService.UnbindFromRenderStep, RunService, BIND)
+			if on then
+				local reported = false
+				RunService:BindToRenderStep(BIND, Enum.RenderPriority.Camera.Value + 1, function()
+					local ok, e = pcall(step)
+					if not ok and not reported then reported = true Log("viewmodel: " .. tostring(e)) end
+				end)
+			else
+				releaseShown(firstPerson())
+				release(looks)
+				release(joints)
+				lastCF, lastFov = nil, nil
+			end
+		end
+
+		local function ui(sec)
+			if err then sec:Label("Unavailable: " .. err) return end
+			sec:Label("First person only, client-side.")
+			sec:Toggle("Show arms", "utg_vm_show", nil, false)
+			sec:Slider("Arm transparency", "utg_vm_transp", 0, 0.9, 2, 0)
+			sec:Toggle("Arm color", "utg_vm_color_on", nil, false)
+			sec:Color("Color", "utg_vm_color", Color3.fromRGB(125, 142, 64))
+			sec:Dropdown("Arm material", "utg_vm_mat", { "Original", "ForceField", "Neon", "Glass", "SmoothPlastic" }, { byName = true, default = "Original" })
+			sec:Toggle("Move arms", "utg_vm_move", nil, false)
+			sec:Slider("Arms spread X", "utg_vm_ax", -1, 1, 2, 0)
+			sec:Slider("Arms height Y", "utg_vm_ay", -1.5, 1.5, 2, 0)
+			sec:Slider("Arms forward Z", "utg_vm_az", -1.5, 1.5, 2, 0)
+			sec:Slider("Arms pitch", "utg_vm_pitch", -90, 120, 0, 0)
+			sec:Slider("Arms yaw", "utg_vm_yaw", -60, 60, 0, 0)
+			sec:Slider("Arms roll", "utg_vm_spread", -60, 60, 0, 0)
+			sec:Toggle("Custom FOV", "utg_vm_fov_on", nil, false)
+			sec:Slider("FOV", "utg_vm_fov", 30, 120, 0, 100)
+			sec:Slider("Camera X", "utg_vm_cx", -2, 2, 2, 0)
+			sec:Slider("Camera Y", "utg_vm_cy", -2, 2, 2, 0)
+			sec:Slider("Camera Z", "utg_vm_cz", -2, 2, 2, 0)
+			sec:Slider("Camera roll", "utg_vm_roll", -45, 45, 0, 0)
+		end
+
+		return { bind = bind, ui = ui }
+	end)()
+	VM.ui(MiscPanel:CollapsingHeader("Viewmodel", true))
+
+-- World (fog / fullbright / rain) and Optimization (off-screen coins)
+	local WX = (function()
+		local Lighting = game:GetService("Lighting")
+		local CollectionService = game:GetService("CollectionService")
+		local world, coins = {}, {}
+		local atmosphere, rain, emitter, conn
+
+		local function set(store, inst, prop, value)
+			local props = store[inst]
+			if not props then props = {} store[inst] = props end
+			local r = props[prop]
+			if not r then r = { orig = inst[prop] } props[prop] = r
+			elseif inst[prop] ~= r.last then r.orig = inst[prop] end -- the game changed it
+			if inst[prop] ~= value then inst[prop] = value end
+			r.last = inst[prop]
+		end
+		local function release(store, inst)
+			for prop, r in pairs(store[inst] or {}) do
+				if inst[prop] == r.last then inst[prop] = r.orig end
+			end
+			store[inst] = nil
+		end
+		local function releaseAll(store)
+			for inst in pairs(table.clone(store)) do release(store, inst) end
+		end
+		local function restoreAtmosphere()
+			if atmosphere then
+				if not Lighting:FindFirstChildOfClass("Atmosphere") then atmosphere.Parent = Lighting end
+				atmosphere = nil
+			end
+		end
+
+		local function lightStep()
+			local fog, bright = F.utg_fog == true, F.utg_fb == true
+			if not (fog or bright) then releaseAll(world) restoreAtmosphere() return end
+			releaseAll(world) -- start from the game's values, so one toggle never keeps the other's writes
+			if fog then
+				-- Roblox ignores Fog* while an Atmosphere is in Lighting
+				local a = Lighting:FindFirstChildOfClass("Atmosphere")
+				if a then atmosphere = a a.Parent = nil end
+				local start = tonumber(F.utg_fog_start) or 50
+				set(world, Lighting, "FogColor", typeof(F.utg_fog_color) == "Color3" and F.utg_fog_color or Color3.fromRGB(180, 190, 200))
+				set(world, Lighting, "FogStart", start)
+				set(world, Lighting, "FogEnd", math.max(tonumber(F.utg_fog_end) or 600, start + 1))
+			else
+				restoreAtmosphere()
+			end
+			if bright then
+				set(world, Lighting, "Ambient", Color3.new(1, 1, 1))
+				set(world, Lighting, "OutdoorAmbient", Color3.new(1, 1, 1))
+				set(world, Lighting, "Brightness", 2)
+				set(world, Lighting, "GlobalShadows", false)
+			end
+		end
+
+		local function killRain()
+			if rain then rain:Destroy() end
+			rain, emitter = nil, nil
+		end
+		local function rainStep()
+			local cam = Workspace.CurrentCamera
+			if F.utg_rain ~= true or not cam then return killRain() end
+			if not (rain and rain.Parent) then
+				killRain()
+				rain = Instance.new("Part")
+				rain.Anchored, rain.CanCollide, rain.CanQuery, rain.CanTouch = true, false, false, false
+				rain.Transparency, rain.Size = 1, Vector3.new(90, 1, 90)
+				emitter = Instance.new("ParticleEmitter")
+				emitter.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+				emitter.EmissionDirection = Enum.NormalId.Bottom
+				emitter.Orientation = Enum.ParticleOrientation.VelocityParallel
+				emitter.Speed = NumberRange.new(90, 110)
+				emitter.Lifetime = NumberRange.new(0.6, 0.8)
+				emitter.Size = NumberSequence.new(0.5)
+				emitter.Squash = NumberSequence.new(3)
+				emitter.Transparency = NumberSequence.new(0.4)
+				emitter.Color = ColorSequence.new(Color3.fromRGB(190, 205, 230))
+				emitter.LightInfluence = 0
+				emitter.Parent = rain
+				rain.Parent = cam
+			end
+			rain.CFrame = CFrame.new(cam.CFrame.Position + Vector3.new(0, 35, 0))
+			emitter.Rate = tonumber(F.utg_rain_rate) or 600
+		end
+
+		local function coinStep()
+			local cam = Workspace.CurrentCamera
+			if F.utg_opt_coins ~= true or not cam then return releaseAll(coins) end
+			local view = cam.ViewportSize
+			for _, model in ipairs(CollectionService:GetTagged("Coin")) do
+				local part = model:IsA("Model") and model:FindFirstChildWhichIsA("BasePart")
+				if part and model:IsDescendantOf(Workspace) then
+					local p = cam:WorldToViewportPoint(part.Position)
+					-- margin and near radius avoid popping when the camera turns
+					local visible = (part.Position - cam.CFrame.Position).Magnitude < 30
+						or (p.Z > 0 and p.X > -200 and p.X < view.X + 200 and p.Y > -200 and p.Y < view.Y + 200)
+					local list = part:GetDescendants()
+					list[#list + 1] = part
+					for _, inst in ipairs(list) do
+						if inst:IsA("ParticleEmitter") or inst:IsA("Trail") then
+							if visible then release(coins, inst) else set(coins, inst, "Enabled", false) end
+						elseif inst:IsA("BasePart") then
+							if visible then release(coins, inst) else set(coins, inst, "LocalTransparencyModifier", 1) end
+						end
+					end
+				end
+			end
+			for inst in pairs(table.clone(coins)) do
+				if not inst.Parent then coins[inst] = nil end
+			end
+		end
+
+		local function bind(on)
+			if conn then conn:Disconnect() conn = nil end
+			if on then
+				local reported = {}
+				conn = RunService.RenderStepped:Connect(function()
+					for name, fn in pairs({ light = lightStep, rain = rainStep, coins = coinStep }) do
+						local ok, e = pcall(fn)
+						if not ok and not reported[name] then reported[name] = true Log(name .. ": " .. tostring(e)) end
+					end
+				end)
+			else
+				releaseAll(world)
+				releaseAll(coins)
+				restoreAtmosphere()
+				killRain()
+			end
+		end
+
+		local WorldTab = assert(ctx.AddTab("World"), "UTG: World tab is required")
+		local OptTab = assert(ctx.AddTab("Optimization"), "UTG: Optimization tab is required")
+		local w = WorldTab.Left
+		w:Label("Client-side only.")
+		w:Toggle("Fullbright", "utg_fb", nil, false)
+		w:Toggle("Fog", "utg_fog", nil, false)
+		w:Color("Fog color", "utg_fog_color", Color3.fromRGB(180, 190, 200))
+		w:Slider("Fog start (studs)", "utg_fog_start", 0, 2000, 0, 50)
+		w:Slider("Fog end (studs)", "utg_fog_end", 50, 5000, 0, 600)
+		w:Toggle("Rain", "utg_rain", nil, false)
+		w:Slider("Rain drops / sec", "utg_rain_rate", 50, 2000, 0, 600)
+		OptTab.Left:Toggle("Hide off-screen coins", "utg_opt_coins", nil, false)
+
+		return { bind = bind }
+	end)()
+
+-- HUD: custom leaderboard (layout from UTGLeaderboards-swap.rbxmx), tinted by role color
+	local LB = (function()
+		local FONT = "rbxasset://fonts/families/GothamSSm.json"
+		local BASE, ROW, DARK = Color3.fromRGB(35, 40, 28), Color3.fromRGB(40, 44, 30), Color3.fromRGB(26, 29, 20)
+		local LINE, WHITE = Color3.fromRGB(65, 65, 65), Color3.new(1, 1, 1)
+		local gui, scroll, conns, shown, acc = nil, nil, {}, true, 0
+		local cards, rows = {}, {}
+		local window, uiScale, tween
+		local TweenService = game:GetService("TweenService")
+		local fades, lastFade = {}, -1
+		local keyHeld, expanded, holdToken, scrollTarget, visibleState = false, false, 0, 0, nil
+
+		-- base transparency from the design, pushed toward invisible by the user's slider
+		local function fadeValue(base) return base + (1 - base) * math.clamp(tonumber(F.utg_lb_alpha) or 0, 0, 1) end
+		local function paint(obj, prop, base)
+			fades[obj] = { prop = prop, base = base }
+			obj[prop] = fadeValue(base)
+		end
+		local function repaint()
+			for obj, f in pairs(fades) do
+				if obj.Parent then obj[f.prop] = fadeValue(f.base) else fades[obj] = nil end
+			end
+		end
+		local function shade(parent, blur, spread, transparency, inset, color)
+			local ok, sh = pcall(Instance.new, "UIShadow")
+			if not ok then return end
+			for prop, value in pairs({ BlurRadius = UDim.new(0, blur), Spread = spread, Inset = inset, Color = color, ZIndex = -1 }) do
+				pcall(function() sh[prop] = value end)
+			end
+			sh.Parent = parent
+			pcall(paint, sh, "Transparency", transparency)
+		end
+		local SHADOW = Color3.fromRGB(10, 10, 10)
+
+		local function font(weight) return Font.new(FONT, weight or Enum.FontWeight.Medium) end
+		local function round(o) new("UICorner", {}, o) end
+		local function label(parent, props)
+			props.BackgroundTransparency = 1
+			props.TextColor3 = props.TextColor3 or WHITE
+			props.FontFace = props.FontFace or font()
+			props.TextXAlignment = props.TextXAlignment or Enum.TextXAlignment.Left
+			props.TextTruncate = Enum.TextTruncate.AtEnd
+			return new("TextLabel", props, parent)
+		end
+
+		local function original()
+			local pg = LocalPlayer:FindFirstChild("PlayerGui")
+			return pg and resolve(pg, { "RightSpace", "Frame", "Leaderboard", "ScrollingFrame" })
+		end
+
+		local function build()
+			gui = new("ScreenGui", { Name = "FlowedUTGBoard", ResetOnSpawn = false, DisplayOrder = 996, ZIndexBehavior = Enum.ZIndexBehavior.Sibling })
+			if not pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end) or not gui.Parent then gui.Parent = LocalPlayer:WaitForChild("PlayerGui") end
+			window = new("Frame", { Name = "Window", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 10), Size = UDim2.fromScale(0.15, 0.4), BackgroundColor3 = DARK, BorderSizePixel = 0 }, gui)
+			new("UISizeConstraint", { MinSize = Vector2.new(260, 220) }, window)
+			uiScale = new("UIScale", { Scale = tonumber(F.utg_lb_scale) or 1 }, window)
+			round(window)
+			paint(window, "BackgroundTransparency", 0.1)
+			paint(new("UIStroke", { Color = LINE }, window), "Transparency", 0.5)
+			shade(window, 45, UDim2.fromScale(0.005, 0.005), 0.5, false, Color3.new(0, 0, 0))
+			local art = new("ImageLabel", { Name = "BackgroundImageLabel", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = "rbxassetid://120009664416253", ImageColor3 = Color3.fromRGB(229, 255, 176), ImageRectOffset = Vector2.new(650, 0), ImageRectSize = Vector2.new(1295, 1295), ScaleType = Enum.ScaleType.Crop, ZIndex = 0 }, window)
+			round(art)
+			paint(art, "ImageTransparency", 0.5)
+			scroll = new("ScrollingFrame", { Name = "Content", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ZIndex = 1 }, window)
+			new("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, scroll)
+			new("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5) }, scroll)
+		end
+
+		local function makeCard()
+			local c = { frame = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BorderSizePixel = 0 }, scroll) }
+			paint(c.frame, "BackgroundTransparency", 0.35)
+			round(c.frame)
+			c.stroke = new("UIStroke", {}, c.frame)
+			paint(c.stroke, "Transparency", 0.6)
+			shade(c.frame, 12, UDim2.fromOffset(-2, -2), 0.7, false, SHADOW)
+			shade(c.frame, 12, UDim2.fromOffset(-2, -2), 0.7, true, SHADOW)
+			new("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, c.frame)
+			new("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5), PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5) }, c.frame)
+			c.head = new("Frame", { Size = UDim2.new(1, 0, 0, 25), BorderSizePixel = 0, LayoutOrder = 0 }, c.frame)
+			round(c.head)
+			paint(c.head, "BackgroundTransparency", 0)
+			c.title = label(c.head, { Position = UDim2.fromOffset(8, 0), Size = UDim2.new(1, -60, 1, 0), TextSize = 14, TextStrokeTransparency = 0.5 })
+			label(c.head, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 0), Size = UDim2.new(0, 45, 1, 0), TextSize = 14, Text = "tags", TextXAlignment = Enum.TextXAlignment.Right, FontFace = font(Enum.FontWeight.Regular), TextStrokeTransparency = 0.5 })
+			return c
+		end
+
+		local function makeRow(parent)
+			local r = { frame = new("Frame", { Size = UDim2.new(1, 0, 0, 40), BorderSizePixel = 0 }, parent) }
+			paint(r.frame, "BackgroundTransparency", 0.4)
+			round(r.frame)
+			paint(new("UIStroke", { Color = LINE }, r.frame), "Transparency", 0.8)
+			shade(r.frame, 10, UDim2.new(), 0.7, false, SHADOW)
+			r.avatar = new("ImageLabel", { Position = UDim2.fromOffset(5, 5), Size = UDim2.fromOffset(30, 30), BackgroundTransparency = 0.6, BackgroundColor3 = DARK, BorderSizePixel = 0 }, r.frame)
+			round(r.avatar)
+			r.icon = new("ImageLabel", { Position = UDim2.fromOffset(-3, 16), Size = UDim2.fromOffset(16, 16), BackgroundTransparency = 1 }, r.avatar)
+			r.name = label(r.frame, { Position = UDim2.fromOffset(42, 5), Size = UDim2.new(1, -125, 0, 17), TextSize = 16 })
+			r.level = label(r.frame, { Position = UDim2.fromOffset(42, 22), Size = UDim2.new(1, -125, 0, 14), TextSize = 12, TextColor3 = Color3.fromRGB(150, 150, 150) })
+			r.tags = label(r.frame, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 0), Size = UDim2.new(0, 75, 1, 0), TextSize = 18, TextColor3 = Color3.fromRGB(170, 170, 170), TextXAlignment = Enum.TextXAlignment.Right })
+			return r
+		end
+
+		local function roleData(x)
+			local ok, d = atIdentity(Utils.GetRoleData, x)
+			return ok and type(d) == "table" and d or nil
+		end
+		local function statOf(member, folder, name)
+			local f = member:FindFirstChild(folder)
+			local v = f and f:FindFirstChild(name)
+			return v
+		end
+		local function tagsOf(member)
+			local v = statOf(member, "leaderstats", "tags")
+			return v and v.Value or 0
+		end
+		local function commas(n)
+			local s = tostring(math.floor(n))
+			local k
+			repeat s, k = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2") until k == 0
+			return s
+		end
+
+		-- same grouping and order as the game's Leaderboard script
+		local function collect()
+			local cache, counts = gshared.team_members_cache, gshared.role_count_cache
+			if type(cache) ~= "table" or type(counts) ~= "table" then return nil end
+			local byRole, list = {}, {}
+			for role, members in pairs(cache) do
+				local d = roleData(role)
+				local key = d and d.Substitute or role
+				local g = byRole[key]
+				if not g then g = { key = key, count = 0, members = {} } byRole[key] = g list[#list + 1] = g end
+				g.count += counts[role] or 0
+				for m in pairs(members) do g.members[#g.members + 1] = m end
+			end
+			local gm = gshared.gamemodeData
+			local total = math.max(gshared.participant_count or 1, 1)
+			for _, g in ipairs(list) do
+				g.data = roleData(g.key)
+				local r = gm and gm.Roles and gm.Roles[g.key]
+				local order = r and (r.LeaderboardOrder or r.SpawnPercent or (r.SpawnAmount and r.SpawnAmount / total * 100))
+				if not order and g.data and g.data.DeadRole then order = 999999 end
+				g.order = order or (r and 99999) or 9999999
+				table.sort(g.members, function(a, b) return tagsOf(a) > tagsOf(b) end)
+			end
+			table.sort(list, function(a, b)
+				if a.order == b.order then return tostring(a.key) < tostring(b.key) end
+				return a.order < b.order
+			end)
+			return list
+		end
+
+		local function refresh()
+			local list = collect()
+			if not list then return end
+			local tint = math.clamp(tonumber(F.utg_lb_tint) or 0.45, 0, 1)
+			local seenCards, seenRows = {}, {}
+			for order, g in ipairs(list) do
+				if g.count > 0 then
+					local d = g.data
+					local color = d and (d.LeaderboardColor or d.Color) or WHITE
+					local c = cards[g.key]
+					if not c then c = makeCard() cards[g.key] = c end
+					seenCards[g.key] = true
+					c.frame.LayoutOrder = order
+					c.frame.BackgroundColor3 = BASE:Lerp(color, tint)
+					c.stroke.Color = color
+					c.head.BackgroundColor3 = color
+					c.title.Text = tostring(d and (d.PluralName or d.RoleText) or g.key) .. " - " .. g.count
+					for i, m in ipairs(g.members) do
+						local r = rows[m]
+						if not r then r = makeRow(c.frame) rows[m] = r end
+						seenRows[m] = true
+						if r.frame.Parent ~= c.frame then r.frame.Parent = c.frame end
+						r.frame.LayoutOrder = i
+						r.frame.BackgroundColor3 = ROW:Lerp(color, tint * 0.5)
+						r.avatar.Image = m:GetAttribute("PlayerHeadshot") or "rbxassetid://59430545"
+						local display = m:IsA("Player") and m.DisplayName or ""
+						r.name.Text = display ~= "" and display or m.Name
+						local level = statOf(m, "Stats", "Level")
+						r.level.Text = level and ("lvl " .. tostring(level.Value)) or ""
+						local tags = statOf(m, "leaderstats", "tags")
+						r.tags.Text = tags and commas(tags.Value) or ""
+						local hot = tags and (tags:GetAttribute("TagStreak") or 0) >= 10
+						r.name.TextColor3 = hot and Color3.fromRGB(255, 164, 84) or WHITE
+						local ok, icon = atIdentity(Utils.GetRankIcon, m)
+						r.icon.Image = ok and type(icon) == "string" and icon or ""
+					end
+				end
+			end
+			for m, r in pairs(rows) do
+				if not seenRows[m] then r.frame:Destroy() rows[m] = nil end
+			end
+			for key, c in pairs(cards) do
+				if not seenCards[key] then c.frame:Destroy() cards[key] = nil end
+			end
+		end
+
+		local function ease(obj, time, props)
+			local t = TweenService:Create(obj, TweenInfo.new(time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props)
+			t:Play()
+			return t
+		end
+		local function resize(time)
+			local scale = tonumber(F.utg_lb_scale) or 1
+			ease(uiScale, time, { Scale = expanded and scale * 1.2 or scale })
+			ease(window, time, { Size = UDim2.fromScale(0.15, expanded and 0.6 or 0.4) })
+		end
+		local function slide(show, instant)
+			if tween then tween:Cancel() tween = nil end
+			local hidden = F.utg_lb_dir == "Right"
+				and UDim2.new(1, window.AbsoluteSize.X + 60, 0, 10)
+				or UDim2.new(0, -60, 0, 10) -- anchor is the right edge, so this is fully off-screen on the left
+			if instant then
+				window.Position = show and UDim2.new(1, -10, 0, 10) or hidden
+				gui.Enabled = show
+				return
+			end
+			if show then
+				if not gui.Enabled then window.Position = hidden end
+				gui.Enabled = true
+				tween = ease(window, 0.25, { Position = UDim2.new(1, -10, 0, 10) })
+			else
+				tween = ease(window, 0.25, { Position = hidden })
+				tween.Completed:Once(function(state)
+					if state == Enum.PlaybackState.Completed and gui and not shown then gui.Enabled = false end
+				end)
+			end
+		end
+		local function isBoardKey(input)
+			local ok, isKey = atIdentity(Utils.IsKeybind, input, "leaderboard")
+			return ok and isKey == true
+		end
+		local function destroy()
+			local o = original()
+			if gui then
+				gui:Destroy()
+				gui, scroll, window, uiScale = nil, nil, nil, nil
+				if o then o.Visible = true end
+			end
+			table.clear(cards)
+			table.clear(rows)
+			table.clear(fades)
+			keyHeld, expanded, visibleState, lastFade = false, false, nil, -1
+			holdToken += 1
+		end
+
+		local function bind(on)
+			for _, cn in ipairs(conns) do cn:Disconnect() end
+			table.clear(conns)
+			if not on then destroy() return end
+			local reported, lastScale = false, nil
+			conns[1] = RunService.Heartbeat:Connect(function(dt)
+				if F.utg_lb ~= true then
+					if gui then destroy() end
+					return
+				end
+				if not gui then
+					build()
+					acc, shown, lastScale = 1, true, tonumber(F.utg_lb_scale) or 1
+					visibleState = shown
+					slide(shown, true)
+				end
+				local o = original()
+				if o and o.Visible then o.Visible = false end
+				if shown ~= visibleState then visibleState = shown slide(shown) end
+				local scale = tonumber(F.utg_lb_scale) or 1
+				if scale ~= lastScale then lastScale = scale resize(0.1) end
+				local alpha = tonumber(F.utg_lb_alpha) or 0
+				if alpha ~= lastFade then lastFade = alpha repaint() end
+				acc += dt
+				if shown and acc >= 0.5 then
+					acc = 0
+					local ok, err = pcall(refresh)
+					if not ok and not reported then reported = true Log("leaderboard: " .. tostring(err)) end
+				end
+			end)
+			-- like the game: tap toggles, holding (0.125 s) enlarges and enables wheel scrolling
+			conns[2] = UIS.InputBegan:Connect(function(input)
+				if not gui or UIS:GetFocusedTextBox() or not isBoardKey(input) then return end
+				if not shown then shown = true acc = 1 return end
+				keyHeld = true
+				holdToken += 1
+				local token = holdToken
+				task.delay(0.125, function()
+					if token ~= holdToken or not keyHeld or not gui then return end
+					expanded = true
+					scrollTarget = scroll.CanvasPosition.Y
+					resize(0.25)
+				end)
+			end)
+			conns[3] = UIS.InputEnded:Connect(function(input)
+				if not gui or not keyHeld or not isBoardKey(input) then return end
+				keyHeld = false
+				holdToken += 1
+				if expanded then
+					expanded = false
+					resize(0.25)
+				else
+					shown = false
+				end
+			end)
+			conns[4] = UIS.InputChanged:Connect(function(input)
+				if not (scroll and expanded and input.UserInputType == Enum.UserInputType.MouseWheel) then return end
+				local max = math.max(scroll.AbsoluteCanvasSize.Y - scroll.AbsoluteWindowSize.Y, 0)
+				scrollTarget = math.clamp(scrollTarget - input.Position.Z * 120, 0, max)
+				ease(scroll, 0.1, { CanvasPosition = Vector2.new(0, scrollTarget) })
+			end)
+		end
+
+		local sec = assert(ctx.AddTab("HUD"), "UTG: HUD tab is required").Left
+		sec:Toggle("Custom leaderboard", "utg_lb", nil, false)
+		sec:Slider("Role color strength", "utg_lb_tint", 0, 1, 2, 0.45)
+		sec:Slider("Background transparency", "utg_lb_alpha", 0, 1, 2, 0)
+		sec:Slider("Scale", "utg_lb_scale", 0.5, 1.8, 2, 1)
+		sec:Dropdown("Slide direction", "utg_lb_dir", { "Left", "Right" }, { byName = true, default = "Left" })
+
+		return { bind = bind }
+	end)()
+
+-- Helpers: wallrun "Only jump" (a jump while wallrunning always leaves the wall at an angle)
+	local HP = (function()
+		local HOLD, JUMP_WINDOW = 0.25, 0.2
+		local conns = {}
+		local normal, wasRunning, jumpAt = nil, false, -1
+		local push = nil
+
+		local function flat(v) return Vector3.new(v.X, 0, v.Z) end
+
+		local function findNormal(c, root, side)
+			local params = RaycastParams.new()
+			params.FilterType = Enum.RaycastFilterType.Exclude
+			params.FilterDescendantsInstances = { c, Workspace.CurrentCamera }
+			for _, s in ipairs({ side, -side }) do
+				local hit = Workspace:Raycast(root.Position, root.CFrame.RightVector * s * 5, params)
+				if hit and math.abs(hit.Normal.Y) < 0.15 then return hit.Normal end
+			end
+			return nil
+		end
+
+		-- every wall jump leaves the wall: your look direction, or 45 degrees out if it would not
+		local function escape(root)
+			local look = flat(root.CFrame.LookVector)
+			if look.Magnitude < 1e-3 then return normal end
+			look = look.Unit
+            local away = look:Dot(normal)
+            if away >= 0.94 then return look end
+			local along = look - normal * away
+			if along.Magnitude < 0.1 then return normal end
+			return (along.Unit + normal).Unit
+		end
+
+		local function step()
+			local c = charOf()
+			local root = c and c:FindFirstChild("HumanoidRootPart")
+			local hum = c and c:FindFirstChildOfClass("Humanoid")
+			if not (F.utg_wr_jump == true and root and hum and hum.Health > 0) then
+				wasRunning, push = false, nil
+				return
+			end
+			local side = gshared.wallrunSide
+			if side then
+				push = nil
+				normal = findNormal(c, root, side) or (wasRunning and normal) or nil
+				wasRunning = true
+				return
+			end
+			if wasRunning then
+				wasRunning = false
+				-- the run ended right after a jump press: it was a wall jump, not a fall-off
+				if normal and os.clock() - jumpAt <= JUMP_WINDOW then
+					local speed = math.max(flat(root.AssemblyLinearVelocity).Magnitude, 20)
+					push = { velocity = escape(root) * speed, untilAt = os.clock() + HOLD }
+				end
+			end
+			if push then
+				if os.clock() > push.untilAt or hum.FloorMaterial ~= Enum.Material.Air then push = nil return end
+				-- keep it for a moment so air control does not steer back into the wall
+				local v = root.AssemblyLinearVelocity
+				root.AssemblyLinearVelocity = Vector3.new(push.velocity.X, v.Y, push.velocity.Z)
+			end
+		end
+
+		local function bind(on)
+			for _, cn in ipairs(conns) do cn:Disconnect() end
+			table.clear(conns)
+			wasRunning, push, normal = false, nil, nil
+			if not on or type(gshared) ~= "table" then return end
+			conns[1] = UIS.JumpRequest:Connect(function() jumpAt = os.clock() end)
+			local reported = false
+			conns[2] = RunService.Heartbeat:Connect(function()
+				local ok, err = pcall(step)
+				if not ok and not reported then reported = true Log("wallrun helper: " .. tostring(err)) end
+			end)
+		end
+
+		local sec = HelpersTab.Left:CollapsingHeader("Wallrun", true)
+		sec:Toggle("Only jump (no stop run)", "utg_wr_jump", nil, false)
+
+		return { bind = bind }
+	end)()
+
+	local function setEnabled(on)
+		on = on == true
+		if on == S.Enabled then return end
+		if on then
+			S.Enabled = true
+			applyKind("outfit")
+			applyKind("trail")
+			arBind(true)
+            VM.bind(true)
+            WX.bind(true)
+            LB.bind(true)
+            HP.bind(true)
+			espHandle:Enable()
+			if not wheelErr then
+				local ok, err = pcall(setHook, onNamecall)
+				if not ok then wheelErr = "hook failed: " .. tostring(err) Log("wheel hook failed: " .. tostring(err)) end
+			end
+		else
+			if genv.__flowedUTGHook then genv.__flowedUTGHook.fn = nil end
+			arBind(false)
+			espHandle:Disable()
+			hbRestoreAll()
+			rigRestore()
+			emoteStop()
+			fxStop()
+			moveRestore()
+			local hadTrail = ov[A.Trail] ~= nil
+			for attr in pairs(table.clone(ov)) do release(attr) end
+			S.Enabled = false
+			trailFails = 0
+			if hadTrail then applyTrailNow() end
+			refreshInfo()
+		end
+		Log(on and "enabled" or "disabled")
+	end
+
+	return {
+		setEnabled = setEnabled,
+		destroy = function()
+			setEnabled(false)
+			espHandle:Destroy()
+			for _, c in ipairs(ownConns) do pcall(function() c:Disconnect() end) end
+			table.clear(ownConns)
+			watchChar(nil)
+			pcall(function() gui:Destroy() end)
+		end,
+	}
+end

@@ -1,20 +1,28 @@
---[[ Morbity // ESP // v1.0.0 ]]--
-
+--[[
+    Morbity Universal ESP
+    local ESP = loadstring(readfile("#/Morbity/esp.lua"))()
+    local esp = ESP.new({ Flags = ctx.Flags }) -- the hub does this once
+    esp:BuildUI(scope); esp:Start()
+    esp:Add(model, { name = "Zombie", color = Color3, check = function(m) return true end })
+    esp:Watch(folder, opts); esp:Remove(model); esp:SetPlayers(false); esp:Clear(); esp:Destroy()
+]]
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
+
 local ESP = {}
 ESP.__index = ESP
 
-local P = "uesp_"
+local P = "uesp_" -- flag prefix, no clash with old esp_* flags
 local BIND = "MorbityESP"
-local MAX_HIGHLIGHTS = 31
+local MAX_HIGHLIGHTS = 31 -- engine limit
 local VIS_INTERVAL = 0.1
 local SOURCE_INTERVAL = 0.2
 local BOX_STYLES = { "No rounding", "Small rounding", "Big rounding", "Corners" }
 local TRACER_POS = { "Top", "Center", "Bottom", "Cursor" }
 local ACCENT = Color3.fromRGB(125, 142, 64)
 local WHITE = Color3.new(1, 1, 1)
+
 ESP.Defaults = {
     enable = false, team = true, max_dist = 1000,
     name = true, text_color = WHITE, distance = true,
@@ -53,7 +61,7 @@ function ESP.new(opts)
         if self.Flags[P .. k] == nil then self.Flags[P .. k] = v end
     end
     local root = (type(gethui) == "function" and gethui()) or game:GetService("CoreGui")
-    self.bind = BIND .. "_" .. tostring(self)
+    self.bind = BIND .. "_" .. tostring(self) -- several instances must not unbind each other
     self.folder = Instance.new("Folder")
     self.folder.Name = BIND
     self.folder.Parent = root
@@ -65,6 +73,7 @@ end
 
 function ESP:get(k) return self.Flags[P .. k] end
 
+-- targets --------------------------------------------------------------
 function ESP:SetPlayers(state) self.players = state == true end
 function ESP:Add(model, opts) if model then self.custom[model] = opts or {} end end
 function ESP:Remove(model) self.custom[model] = nil end
@@ -76,6 +85,8 @@ function ESP:Watch(folder, opts)
     table.insert(self.watches, folder.ChildAdded:Connect(add))
     table.insert(self.watches, folder.ChildRemoved:Connect(function(m) self:Remove(m) end))
 end
+-- source(add) is polled every SOURCE_INTERVAL; add(instance, opts) lists one target.
+-- opts: name, color, info(inst), health(inst) -> 0..1, bbox, sizeOf(part), check(inst)
 function ESP:SetSource(id, source)
     self.sources[id] = source
     self.sourcedAt = 0
@@ -91,6 +102,7 @@ function ESP:Clear()
     self.players = true
 end
 
+-- drawing pool ---------------------------------------------------------
 local function newEntry() return { lines = {}, used = 0, adorns = {}, hidden = {}, visAt = 0, partsAt = 0 } end
 
 function ESP:line(e, a, b, color)
@@ -141,6 +153,7 @@ local function drop(e)
     for _, a in pairs(e.adorns) do a:Destroy() end
 end
 
+-- geometry / visibility ------------------------------------------------
 local function refreshParts(e, model, now)
     if e.parts and e.model == model and now - e.partsAt < 1 then return end
     e.model, e.partsAt, e.parts = model, now, {}
@@ -165,7 +178,7 @@ local function isHidden(cam, part, model)
         local hit = workspace:Raycast(from, part.Position - from, params)
         if not hit then return false end
         if hit.Instance.Transparency < 0.75 then return true end
-        ignore[#ignore + 1] = hit.Instance
+        ignore[#ignore + 1] = hit.Instance -- see through glass
     end
     return true
 end
@@ -190,6 +203,7 @@ local function bounds(cam, parts, sizeOf)
     return minX, minY, maxX, maxY
 end
 
+-- box: every style is a set of segments so each one can be tinted
 local function boxSegments(style, x0, y0, x1, y1, split, emit)
     local w, h = x1 - x0, y1 - y0
     local V = Vector2.new
@@ -223,6 +237,7 @@ local function boxSegments(style, x0, y0, x1, y1, split, emit)
     end
 end
 
+-- per target -----------------------------------------------------------
 function ESP:healthBar(e, ratio, x, y0, y1)
     if not e.hpBack then
         e.hpBack, e.hpFill = Drawing.new("Line"), Drawing.new("Line")
@@ -254,6 +269,7 @@ function ESP:render(e, cam, model, root, label, override, dist, now, wantHl, opt
         return override or self:get(key)
     end
 
+    -- highlight + hidden-part overlay (work even if the box is off screen)
     if self:get("highlight") and wantHl then
         local h = e.hl
         if not h then
@@ -372,6 +388,7 @@ function ESP:render(e, cam, model, root, label, override, dist, now, wantHl, opt
     if opts.health and self:get("healthbar") then self:healthBar(e, opts.health(model), x0 - 5, y0, y1) end
 end
 
+-- frame ----------------------------------------------------------------
 function ESP:collect(cam)
     local out, seen = {}, {}
     local me = Players.LocalPlayer
@@ -483,6 +500,7 @@ function ESP:Destroy()
     self.folder:Destroy()
 end
 
+-- UI (hub scope API) ---------------------------------------------------
 function ESP:BuildUI(scope)
     local D = ESP.Defaults
     local function toggle(s, label, k) s:Toggle(label, P .. k, nil, D[k]) end
@@ -529,6 +547,8 @@ function ESP:BuildUI(scope)
     color(g, "Hidden color", "visible_color")
 end
 
+-- module glue ----------------------------------------------------------
+-- Panels without SubSection / ToggleDropdown get a CollapsingHeader / flat controls.
 local function adapt(sec)
     local w = {}
     function w:Toggle(...) return sec:Toggle(...) end
@@ -539,22 +559,22 @@ local function adapt(sec)
         if sec.AddSubSection then
             return adapt(sec:AddSubSection({ Name = name }))
         end
-
+    
         if sec.AddCollapsingSection then
             return adapt(sec:AddCollapsingSection({
                 Name = name,
                 Collapsed = false,
             }))
         end
-
+    
         if sec.AddSection then
             return adapt(sec:AddSection({ Name = name }))
         end
-
+    
         if sec.SubSection then
             return adapt(sec:SubSection(name))
         end
-
+    
         return self
     end
     function w:ToggleDropdown(label, flag, default)
@@ -565,6 +585,7 @@ local function adapt(sec)
     return w
 end
 
+-- Uses the hub's instance (ctx.ESP) when given, otherwise owns a private one.
 function ESP.Attach(ctx, panel, id, source, suppress)
     local esp, owned = ctx.ESP, ctx.ESP == nil
     if owned then

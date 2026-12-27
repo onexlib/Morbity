@@ -1,0 +1,1013 @@
+-- Lumber Tycoon 2 module for Morbity (PlaceId 13822889). Chunk returns function(ctx).
+return function(ctx)
+local Win = assert(ctx.Window, "LumberTycoon2: ctx.Window missing")
+
+-- Иконки табов: "rbxassetid://123", число, url или base64. Пусто = первая буква названия
+local ICONS = {
+	Build = "",
+	Information = "rbxassetid://139301323817619", -- Иконка *** таба Information
+	Player = "rbxassetid://101508713545226",      -- Иконка *** таба Player
+	World = "rbxassetid://136173631515921",       -- Иконка *** таба World
+	Teleport = "rbxassetid://119332992834513",    -- Иконка *** таба Teleport
+	Wood = "rbxassetid://110767090253449",        -- Иконка *** таба Wood
+	Slot = "rbxassetid://120902075382156",        -- Иконка *** таба Slot
+	AutoBuy = "rbxassetid://123898268543726",     -- Иконка *** таба AutoBuy
+	Vehicle = "rbxassetid://70724269779929",     -- Иконка *** таба Vehicle
+}
+local CFG = {
+	SprintMult = 1.8, WaterUp = -12.5, WaterDown = -200000000000,
+	RestockWait = 30,
+	ModTreeSpots = { Vector3.new(2985.493,113.144,1955.743), Vector3.new(-678.555,122.017,-2817.708), Vector3.new(-101.216,43.898,-2267.609) },
+}
+local Players, RunService = game:GetService("Players"), game:GetService("RunService")
+local UIS, RS, Lighting = game:GetService("UserInputService"), game:GetService("ReplicatedStorage"), game:GetService("Lighting")
+local lp = Players.LocalPlayer
+local I = RS:WaitForChild("Interaction")
+
+local S = { ws = 16, jp = 50, fs = 80, veh = 1, amount = 1, buy = 1, slot = 1 }
+local alive, conns, window, job = true, {}, Win, nil
+local function connect(sig, fn) local c = sig:Connect(fn); conns[#conns+1] = c; return c end
+local function notify(text, kind) if window then window:Notify({ Title = "Lumber Tycoon 2", Text = text, Kind = kind or "info", Duration = 5 }) end end
+local function char() return lp.Character end
+local function hum() local c = char(); return c and c:FindFirstChildOfClass("Humanoid") end
+local function hrp() local c = char(); return c and c:FindFirstChild("HumanoidRootPart") end
+local function tp(cf)
+	local c = char(); if not c or not hrp() then return end
+	if typeof(cf) == "Vector3" then cf = CFrame.new(cf) end
+	local h = hum()
+	if h and h.SeatPart then h.SeatPart:FindFirstAncestorOfClass("Model"):PivotTo(cf) else c:PivotTo(cf) end
+end
+local function ownedBy(m, who) local o = m:FindFirstChild("Owner"); return o ~= nil and o:IsA("ObjectValue") and o.Value == who end
+
+-- one long task at a time
+local function runJob(name, fn)
+	if job then return notify("Уже выполняется: " .. job.name, "warn") end
+	local me = { name = name, stop = false }; job = me
+	local ok, err = pcall(fn, function() return alive and not me.stop and hum() and hum().Health > 0 end)
+	if job == me then job = nil end
+	if not ok then warn("[Aero] " .. name .. ": " .. tostring(err)); notify(name .. ": " .. tostring(err), "error") end
+end
+
+---------------------------------------------------------------- movement
+local flying, noclip, infJump, sprint, rotating = false, false, false, false, false
+local flyBV, flyBG, clipped = nil, nil, {}
+local function isRotating()
+	return workspace:FindFirstChild("Dragger") ~= nil and UIS:IsKeyDown(Enum.KeyCode.LeftShift)
+end
+local function setFly(on)
+	flying = on
+	if flyBV then flyBV:Destroy(); flyBG:Destroy(); flyBV, flyBG = nil, nil end
+	local h = hum(); if h then h.PlatformStand = false end
+end
+local function setNoclip(on)
+	noclip = on
+	if not on then for p in pairs(clipped) do if p.Parent then p.CanCollide = true end end; clipped = {} end
+end
+connect(RunService.Stepped, function()
+	if noclip and char() then
+		for _, p in ipairs(char():GetDescendants()) do
+			if p:IsA("BasePart") and p.CanCollide then clipped[p] = true; p.CanCollide = false end
+		end
+	end
+end)
+connect(RunService.Heartbeat, function()
+	local h, r = hum(), hrp(); if not h or not r then return end
+	local speed = S.ws * ((sprint and UIS:IsKeyDown(Enum.KeyCode.LeftShift) and not UIS:GetFocusedTextBox()) and CFG.SprintMult or 1)
+	if isRotating() then
+		rotating = true; h.WalkSpeed = 0
+	elseif rotating then
+		rotating = false; h.WalkSpeed = speed
+	elseif h.WalkSpeed ~= 0 then -- 0 = the game froze the character (dialog, land purchase)
+		h.WalkSpeed = speed
+	end
+	if h.JumpPower ~= 0 then h.UseJumpPower = true; h.JumpPower = S.jp end
+	if flying then
+		if not flyBV or flyBV.Parent ~= r then
+			setFly(true)
+			flyBV = Instance.new("BodyVelocity"); flyBV.MaxForce = Vector3.one * 9e9; flyBV.Parent = r
+			flyBG = Instance.new("BodyGyro"); flyBG.MaxTorque = Vector3.one * 9e9; flyBG.P = 9e4; flyBG.Parent = r
+		end
+		local cam, dir = workspace.CurrentCamera.CFrame, Vector3.zero
+		local function k(c) return UIS:IsKeyDown(c) and not UIS:GetFocusedTextBox() end
+		if not rotating then
+			if k(Enum.KeyCode.W) then dir += cam.LookVector end
+			if k(Enum.KeyCode.S) then dir -= cam.LookVector end
+			if k(Enum.KeyCode.D) then dir += cam.RightVector end
+			if k(Enum.KeyCode.A) then dir -= cam.RightVector end
+			if k(Enum.KeyCode.Space) then dir += Vector3.yAxis end
+			if k(Enum.KeyCode.LeftControl) then dir -= Vector3.yAxis end
+		end
+		h.PlatformStand = true
+		flyBV.Velocity = dir.Magnitude > 0 and dir.Unit * S.fs or Vector3.zero
+		flyBG.CFrame = cam
+	end
+end)
+connect(UIS.JumpRequest, function()
+	if infJump and hum() then hum():ChangeState(Enum.HumanoidStateType.Jumping) end
+end)
+
+---------------------------------------------------------------- btools
+local btools, removed, btoolItems = false, {}, {} -- removed: stack of { part, parent }
+local function deleteTarget()
+	local p = lp:GetMouse().Target
+	if not p or p == workspace.Terrain then return end
+	local m = p:FindFirstAncestorOfClass("Model")
+	if m and Players:GetPlayerFromCharacter(m) then return end
+	removed[#removed+1] = { part = p, parent = p.Parent }
+	p.Parent = nil
+end
+local function undoDelete()
+	while #removed > 0 do
+		local e = table.remove(removed)
+		if e.parent:IsDescendantOf(game) and pcall(function() e.part.Parent = e.parent end) then return true end
+	end
+	return false
+end
+local function takeBtools()
+	for _, t in ipairs(btoolItems) do t:Destroy() end
+	btoolItems = {}
+end
+local function giveBtools(backpack)
+	takeBtools()
+	if not backpack then return end
+	local function item(name, fn)
+		local t = Instance.new("Tool")
+		t.Name, t.RequiresHandle, t.CanBeDropped = name, false, false
+		t:SetAttribute("AeroBTool", true)
+		t.Activated:Connect(fn) -- disconnected by Destroy
+		t.Parent = backpack
+		btoolItems[#btoolItems+1] = t
+	end
+	item("Delete", deleteTarget)
+	item("Undo", function() if not undoDelete() then notify("Отменять нечего", "warn") end end)
+end
+local function holdingBtool()
+	local c = char()
+	local t = c and c:FindFirstChildOfClass("Tool")
+	return t ~= nil and t:GetAttribute("AeroBTool") == true
+end
+connect(lp.ChildAdded, function(c) -- new Backpack after respawn
+	if btools and c:IsA("Backpack") then giveBtools(c) end
+end)
+
+---------------------------------------------------------------- environment / water
+local clock, noFog = nil, false
+local orig = { shadows = Lighting.GlobalShadows, fogEnd = Lighting.FogEnd, fogStart = Lighting.FogStart, clock = Lighting.ClockTime }
+RunService:BindToRenderStep("AeroLT2Env", Enum.RenderPriority.Last.Value, function()
+	if clock then Lighting.ClockTime = clock end
+	if noFog then Lighting.FogStart, Lighting.FogEnd = 1e6, 1e6 end
+end)
+local waterOrig = {}
+local function waters()
+	local t = {}
+	for _, p in ipairs(workspace.Water:GetChildren()) do
+		if p.Name == "Water" and p:IsA("BasePart") then
+			waterOrig[p] = waterOrig[p] or { cc = p.CanCollide, y = p.Position.Y }
+			t[#t+1] = p
+		end
+	end
+	return t
+end
+local function walkWater(on) for _, p in ipairs(waters()) do p.CanCollide = on or waterOrig[p].cc end end
+local function removeWater(on)
+	for _, p in ipairs(waters()) do
+		local y = on and CFG.WaterDown or waterOrig[p].y
+		p.Position = Vector3.new(p.Position.X, y, p.Position.Z)
+	end
+end
+
+---------------------------------------------------------------- world objects
+local function property(who)
+	for _, p in ipairs(workspace.Properties:GetChildren()) do
+		local o = p:FindFirstChild("Owner")
+		if o and o.Value == who and p:FindFirstChild("OriginSquare") then return p end
+	end
+end
+local function locations()
+	local names, map = {}, {}
+	local function add(n, pos) if not map[n] then names[#names+1] = n; map[n] = pos end end
+	for _, s in ipairs(workspace.Stores:GetChildren()) do
+		local c = s:FindFirstChild("Counter") or (s.Name == "LandStore" and s:FindFirstChildOfClass("UnionOperation"))
+		if c then add(s.Name, c.Position + Vector3.new(0, 4, 6)) end
+	end
+	local drop = workspace.Stores.WoodRUs.Parts:FindFirstChild("WOODDROPOFF")
+	if drop then add("Wood drop-off", drop.Position + Vector3.new(0, 5, 0)) end
+	for _, reg in ipairs(workspace:GetChildren()) do
+		if reg.Name == "TreeRegion" then
+			for _, t in ipairs(reg:GetChildren()) do
+				local cls, part = t:FindFirstChild("TreeClass"), t:FindFirstChild("WoodSection")
+				if cls and part then add("Trees: " .. cls.Value, part.Position + Vector3.new(6, 6, 0)) end
+			end
+		end
+	end
+	for i, p in ipairs(CFG.ModTreeSpots) do add("Mod tree spot " .. i, p) end
+	table.sort(names)
+	return names, map
+end
+
+---------------------------------------------------------------- wood
+local function treeClasses()
+	local seen, list = {}, {}
+	for _, reg in ipairs(workspace:GetChildren()) do
+		if reg.Name == "TreeRegion" then
+			for _, t in ipairs(reg:GetChildren()) do
+				local v = t:FindFirstChild("TreeClass")
+				if v and not seen[v.Value] then seen[v.Value] = true; list[#list+1] = v.Value end
+			end
+		end
+	end
+	table.sort(list)
+	return list, seen
+end
+local function axeStats(tool, class)
+	local st = require(RS.AxeClasses["AxeClass_" .. tool.ToolName.Value]).new()
+	local dmg, cd = st.Damage, st.SwingCooldown
+	local sp = st.SpecialTrees and class and st.SpecialTrees[class]
+	if sp then dmg, cd = rawget(sp, "Damage") or dmg, rawget(sp, "SwingCooldown") or cd end
+	return dmg, cd
+end
+local function bestAxe(class)
+	local best, bestDps = nil, 0
+	for _, holder in ipairs({ char(), lp.Backpack }) do
+		for _, t in ipairs(holder:GetChildren()) do
+			if t:IsA("Tool") and t:FindFirstChild("ToolName") then
+				local d, cd = axeStats(t, class)
+				if d / cd > bestDps then best, bestDps = t, d / cd end
+			end
+		end
+	end
+	return best
+end
+local function chop(model, axe, section, height, class)
+	local dmg, cd = axeStats(axe, class)
+	I.RemoteProxy:FireServer(model.CutEvent, { tool = axe, faceVector = Vector3.new(-1, 0, 0), height = height,
+		sectionId = section, hitPoints = dmg, cooldown = cd, cuttingClass = "Axe" })
+	return cd
+end
+local function moveModel(m, cf, frames)
+	local part = m:FindFirstChild("WoodSection") or m:FindFirstChild("Main")
+	if not part then return false end
+	if not hrp() then return false end
+	if (hrp().Position - part.Position).Magnitude > 12 then tp(CFrame.new(part.Position + Vector3.new(0, 4, 4))); task.wait(0.3) end
+	m.PrimaryPart = part
+	for _ = 1, frames or 30 do
+		if not m.Parent then return false end
+		I.ClientIsDragging:FireServer(m)
+		part.AssemblyLinearVelocity = Vector3.zero
+		m:PivotTo(cf)
+		task.wait()
+	end
+	return true
+end
+local function biggestTree(class)
+	local best, trunk, mass = nil, nil, 0
+	for _, reg in ipairs(workspace:GetChildren()) do
+		if reg.Name == "TreeRegion" then
+			for _, t in ipairs(reg:GetChildren()) do
+				local cls, o = t:FindFirstChild("TreeClass"), t:FindFirstChild("Owner")
+				if cls and cls.Value == class and t:FindFirstChild("CutEvent") and o and (o.Value == nil or o.Value == lp) then
+					local m, base = 0, nil
+					for _, p in ipairs(t:GetChildren()) do
+						if p:IsA("BasePart") then
+							m += p:GetMass()
+							if p:FindFirstChild("ID") and p.ID.Value == 1 then base = p end
+						end
+					end
+					if base and m > mass then best, trunk, mass = t, base, m end
+				end
+			end
+		end
+	end
+	return best, trunk
+end
+local function cutAndBring(running)
+	local class, home = S.tree, hrp().CFrame
+	if not class then return notify("Выбери тип дерева", "warn") end
+	if class == "LoneCave" then return notify("LoneCave (пещера убивает) пока не поддержан", "warn") end
+	local axe = bestAxe(class)
+	if not axe then return notify("Нет топора в инвентаре", "error") end
+	hum():EquipTool(axe) -- once, no re-equip after teleports
+	local done = 0
+	while done < S.amount and running() do
+		local tree, trunk = biggestTree(class)
+		if not tree then notify("Деревьев " .. class .. " сейчас нет", "warn") break end
+		local log
+		local c = workspace.LogModels.ChildAdded:Connect(function(child)
+			local o = child:WaitForChild("Owner", 5)
+			local v = child:WaitForChild("TreeClass", 5)
+			if o and v and o.Value == lp and v.Value == class then log = child end
+		end)
+		local stand = trunk.Position - trunk.CFrame.UpVector * (trunk.Size.Y / 2 - 2) + Vector3.new(4, 1, 0)
+		local t0 = os.clock()
+		while not log and running() and tree.Parent and os.clock() - t0 < 90 do
+			tp(CFrame.new(stand))
+			task.wait(chop(tree, axe, 1, 0.3, class) + 0.05)
+		end
+		task.wait(0.3); c:Disconnect()
+		if not log then notify("Дерево не срубилось за 90 с / прервано", "error") break end
+		moveModel(log, home * CFrame.new(0, 3, -6))
+		done += 1
+	end
+	tp(home)
+	notify(("Срублено и принесено: %d/%d"):format(done, S.amount), done == S.amount and "ok" or "warn")
+end
+local function myWood(logsOnly)
+	local t = {}
+	for _, m in ipairs(workspace.LogModels:GetChildren()) do if ownedBy(m, lp) then t[#t+1] = m end end
+	if not logsOnly then
+		for _, m in ipairs(workspace.PlayerModels:GetChildren()) do
+			if ownedBy(m, lp) and m:FindFirstChild("TreeClass") and m:FindFirstChild("WoodSection") then t[#t+1] = m end
+		end
+	end
+	return t
+end
+local function sellCF() return CFrame.new(workspace.Stores.WoodRUs.Parts.WOODDROPOFF.Position + Vector3.new(0, 4, 0)) end
+local function moveAll(list, target, running)
+	local home, n = hrp().CFrame, 0
+	for _, m in ipairs(list) do
+		if not running() then break end
+		if moveModel(m, target or home * CFrame.new(0, 3, -6)) then n += 1 end
+	end
+	tp(home)
+	notify("Перемещено: " .. n, n > 0 and "ok" or "warn")
+end
+local clickMode
+local function cutter(plank, running)
+	local axe = bestAxe()
+	if not axe then return notify("Нет топора в инвентаре", "error") end
+	hum():EquipTool(axe)
+	local home, cur = hrp().CFrame, plank
+	while running() do
+		local ws = cur:FindFirstChild("WoodSection")
+		if not ws or ws.Size.Y < 2 or not cur:FindFirstChild("CutEvent") then break end
+		local before, nextPiece = ws.Size.Y, nil
+		local c = workspace.PlayerModels.ChildAdded:Connect(function(child)
+			if child:WaitForChild("Owner", 3) and ownedBy(child, lp) then
+				local w = child:WaitForChild("WoodSection", 3)
+				if w and w.Size.Y > 1.2 and (not nextPiece or w.Size.Y > nextPiece.WoodSection.Size.Y) then nextPiece = child end
+			end
+		end)
+		tp(CFrame.new(ws.Position + Vector3.new(0, 3, 4)))
+		local t0 = os.clock()
+		repeat
+			task.wait(chop(cur, axe, ws:FindFirstChild("ID") and ws.ID.Value or 1, 1, cur.TreeClass.Value) + 0.05)
+		until nextPiece or not cur.Parent or not ws.Parent or ws.Size.Y < before - 0.5 or os.clock() - t0 > 30 or not running()
+		task.wait(0.5); c:Disconnect()
+		if nextPiece then cur = nextPiece elseif not (cur.Parent and ws.Parent and ws.Size.Y < before - 0.5) then break end
+	end
+	tp(home)
+	notify("Нарезка завершена", "ok")
+end
+local cutMode, sellMode = false, false
+connect(UIS.InputBegan, function(input, gpe)
+	if gpe or holdingBtool() or not (cutMode or sellMode) or input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
+	local target = lp:GetMouse().Target
+	local m = target and target:FindFirstAncestorOfClass("Model")
+	if not (m and ownedBy(m, lp) and m:FindFirstChild("TreeClass") and m:FindFirstChild("WoodSection")) then return end
+	if cutMode then
+		task.spawn(runJob, "1x1 cutter", function(run) cutter(m, run) end)
+	else
+		task.spawn(runJob, "Click sell", function(run) moveAll({ m }, sellCF(), run) end)
+	end
+end)
+
+---------------------------------------------------------------- autobuy
+local function shopItems()
+	local names, map = {}, {}
+	for _, folder in ipairs(workspace.Stores:GetChildren()) do
+		if folder.Name == "ShopItems" then
+			for _, box in ipairs(folder:GetChildren()) do
+				local v = box:FindFirstChild("BoxItemName")
+				if v then
+					local info = RS.ClientItemInfo:FindFirstChild(v.Value)
+					local price = info and info:FindFirstChild("Price")
+					if price then
+						local label = ("%s ($%d) [%s]"):format(info:FindFirstChild("ItemName") and info.ItemName.Value or v.Value, price.Value, v.Value)
+						if not map[label] then names[#names+1] = label; map[label] = { id = v.Value, price = price.Value } end
+					end
+				end
+			end
+		end
+	end
+	table.sort(names)
+	return names, map
+end
+local npcs = getgenv().AeroLT2Npcs
+if not npcs or npcs.job ~= game.JobId then npcs = { job = game.JobId }; getgenv().AeroLT2Npcs = npcs end
+connect(RS.NPCDialog.PromptChat.OnClientEvent, function(_, npc)
+	if type(npc) == "table" and typeof(npc.Character) == "Instance" and npc.Character.Parent then npcs[npc.Character.Parent.Name] = npc end
+end)
+local function findBox(id)
+	for _, folder in ipairs(workspace.Stores:GetChildren()) do
+		if folder.Name == "ShopItems" then
+			for _, box in ipairs(folder:GetChildren()) do
+				local v, o = box:FindFirstChild("BoxItemName"), box:FindFirstChild("Owner")
+				if v and v.Value == id and box:FindFirstChild("Main") and (not o or o.Value == nil or o.Value == lp) then return box end
+			end
+		end
+	end
+end
+-- сервер присылает данные диалога (PromptChat), когда персонаж подходит к продавцу
+local function sellerData(store, running)
+	if npcs[store.Name] then return npcs[store.Name] end
+	local npc
+	for _, m in ipairs(store:GetChildren()) do
+		if m:IsA("Model") and m:FindFirstChild("Dialog") and m:FindFirstChild("HumanoidRootPart") then npc = m end
+	end
+	if not npc then return nil end
+	local root = npc.HumanoidRootPart
+	for attempt = 1, 3 do
+		tp(root.CFrame * CFrame.new(0, 0, -5))
+		RS.NPCDialog.SetChattingValue:InvokeServer(1)
+		local t0 = os.clock()
+		while running() and not npcs[store.Name] and os.clock() - t0 < 2.5 do task.wait(0.1) end
+		if npcs[store.Name] or not running() then break end
+		tp(root.CFrame * CFrame.new(0, 0, -60)) -- выйти из радиуса и зайти снова
+		task.wait(1)
+	end
+	RS.NPCDialog.SetChattingValue:InvokeServer(0)
+	return npcs[store.Name]
+end
+local function buy(running)
+	local item = S.item
+	if not item then return notify("Выбери предмет", "warn") end
+	local home, bought = hrp().CFrame, 0
+	while bought < S.buy and running() do
+		if lp.leaderstats.Money.Value < item.price then notify("Не хватает денег", "error") break end
+		local box, waited = findBox(item.id), os.clock()
+		while not box and running() and os.clock() - waited < CFG.RestockWait do task.wait(0.2); box = findBox(item.id) end
+		if not box then
+			if running() then notify("Товар не появился за " .. CFG.RestockWait .. " с", "warn") end
+			break
+		end
+		local folder = box.Parent
+		local counter, store, d = nil, nil, math.huge
+		for _, st in ipairs(workspace.Stores:GetChildren()) do
+			local c = st:FindFirstChild("Counter")
+			if c and (c.Position - box.Main.Position).Magnitude < d then counter, store, d = c, st, (c.Position - box.Main.Position).Magnitude end
+		end
+		local seller = sellerData(store, running)
+		if not seller then if running() then notify("Продавец " .. store.Name .. " не прислал диалог", "error") end break end
+		moveModel(box, CFrame.new(counter.Position + Vector3.new(0, counter.Size.Y / 2 + box.Main.Size.Y / 2 + 0.2, 0)), 12)
+		tp(CFrame.new(counter.Position + Vector3.new(0, 3, 4)))
+		RS.NPCDialog.SetChattingValue:InvokeServer(2)
+		local t0, sent = os.clock(), 0
+		while running() and box.Parent == folder and os.clock() - t0 < 8 do
+			if os.clock() - sent > 0.6 then
+				sent = os.clock()
+				RS.NPCDialog.PlayerChatted:InvokeServer(seller, "ConfirmPurchase")
+			end
+			task.wait(0.05)
+		end
+		RS.NPCDialog.SetChattingValue:InvokeServer(0)
+		if box.Parent ~= workspace.PlayerModels then
+			npcs[store.Name] = nil
+			if running() then notify("Покупка не подтвердилась", "error") end
+			break
+		end
+		bought += 1
+		moveModel(box, home * CFrame.new(0, 2, -5), 12)
+	end
+	tp(home)
+	notify(("Куплено: %d/%d"):format(bought, S.buy), bought == S.buy and "ok" or "warn")
+end
+
+---------------------------------------------------------------- build / remove
+local Build = (function()
+	local PM = workspace.PlayerModels
+	local PS_Destroy = I:WaitForChild("DestroyStructure")
+	local Permission = require(I:WaitForChild("InteractionPermission"))
+	local BLUE = Color3.fromRGB(0, 140, 255)
+	local B = { plank = "Any", wood = lp.Name, base = lp.Name, removeBase = lp.Name }
+	local mode, tool, gui = nil, nil, nil -- mode: "build" | "remove"
+	local selected, queue, queued, buttons = {}, {}, {}, {}
+	local working, onClose = false, nil
+
+	local function player(name) return Players:FindFirstChild(name) or lp end
+	local function val(m, n) local v = m:FindFirstChild(n); return v and v.Value end
+	local function box(m)
+		local s = Instance.new("SelectionBox")
+		s.Color3, s.LineThickness, s.SurfaceTransparency, s.Adornee = BLUE, 0.05, 1, m
+		s.Parent = gui
+		return s
+	end
+	-- the game's own permission check: own items, or what the owner whitelisted you for
+	local function permitted(m, action)
+		if ownedBy(m, lp) then return true end
+		for attempt = 1, 2 do
+			local ok, res = pcall(Permission.UserCanInteract, Permission, lp, m, action)
+			if ok and res == true then return true end
+			if attempt == 1 then task.wait(0.3) end
+		end
+		return false
+	end
+	local function eligible(m)
+		if not (m and m.Parent == PM) then return false end
+		if not ownedBy(m, player(mode == "remove" and B.removeBase or B.base)) then return false end
+		local t = val(m, "Type")
+		if mode == "remove" then return t == "Blueprint" or m:FindFirstChild("BlueprintWoodClass") ~= nil end
+		return t == "Blueprint"
+	end
+	local function hovered()
+		local p = lp:GetMouse().Target
+		while p and p.Parent ~= PM do p = p.Parent end
+		return eligible(p) and p or nil
+	end
+	local function overGui()
+		local m = UIS:GetMouseLocation() - game:GetService("GuiService"):GetGuiInset()
+		local core = game:GetService("CoreGui")
+		local hui = gethui and gethui() or core
+		local ok, list = pcall(core.GetGuiObjectsAtPosition, core, m.X, m.Y)
+		for _, o in ipairs(ok and list or {}) do
+			if o:IsDescendantOf(hui) and o.Visible and (o.BackgroundTransparency < 0.95 or o:IsA("GuiButton")) then return true end
+		end
+		for _, o in ipairs(lp.PlayerGui:GetGuiObjectsAtPosition(m.X, m.Y)) do
+			if o:IsA("GuiButton") and o.Visible then return true end
+		end
+		return false
+	end
+
+	---------------- fill
+	local function woodCost(bp)
+		local info = RS.ClientItemInfo:FindFirstChild(val(bp, "ItemName") or bp.Name)
+		return info and val(info, "WoodCost") or 1
+	end
+	local function pickPlank(cost)
+		local owner, best, vol = player(B.wood), nil, math.huge
+		for _, m in ipairs(PM:GetChildren()) do
+			local ws, class = m:FindFirstChild("WoodSection"), val(m, "TreeClass")
+			if ws and class and not m:FindFirstChild("Type") and ownedBy(m, owner) and (B.plank == "Any" or class == B.plank) then
+				local v = ws.Size.X * ws.Size.Y * ws.Size.Z
+				if v >= cost - 0.01 and v < vol then best, vol = m, v end
+			end
+		end
+		return best
+	end
+	local function drag(m, part, cf, frames, bp, follow)
+		for _ = 1, frames do
+			if not (m.Parent and bp.Parent) then return end
+			if follow then tp(CFrame.new(cf.Position + Vector3.new(0, 3, 5))) end
+			I.ClientIsDragging:FireServer(m)
+			part.AssemblyLinearVelocity, part.AssemblyAngularVelocity = Vector3.new(0, -1, 0), Vector3.zero
+			m:PivotTo(cf)
+			task.wait()
+		end
+	end
+	local function fill(bp)
+		local target = bp:FindFirstChild("BuildDependentWood") or bp:FindFirstChild("Main")
+		if not target then return true end
+		local cost = woodCost(bp)
+		local super = lp:FindFirstChild("SuperBlueprint")
+		if super and super.Value then cost = math.min(cost, 1) end -- a 1x1 block fills anything
+		local m = pickPlank(cost)
+		if not m then return false, ("Нет доски объёмом от %s (%s, %s)"):format(tostring(cost), B.plank, B.wood) end
+		if not permitted(m, "Grab") then return false, B.wood .. " не дал права брать дерево" end
+		if not permitted(bp, "MoveStructure") then return false, B.base .. " не дал права строить на базе" end
+		local part, cf = m.WoodSection, target.CFrame
+		tp(CFrame.new(part.Position + Vector3.new(0, 4, 3)))
+		task.wait(0.6)
+		m.PrimaryPart = part
+		drag(m, part, part.CFrame, 20, bp)
+		-- carry it in short hops with the character, or the server drops the drag and the plank snaps back
+		local from, to = part.Position, cf.Position + Vector3.new(0, 3, 0)
+		local hops = math.ceil((to - from).Magnitude / 8)
+		for h = 1, hops do
+			drag(m, part, CFrame.new(from:Lerp(to, h / hops)) * cf.Rotation, 6, bp, true)
+		end
+		drag(m, part, cf, 40, bp, true)
+		local t0 = os.clock()
+		while bp.Parent and os.clock() - t0 < 8 do task.wait(0.1) end
+		if bp.Parent then return false, "Сервер не заполнил чертёж " .. bp.Name end
+		return true
+	end
+	local function work()
+		if working or #queue == 0 then return end
+		if job then return notify("Уже выполняется: " .. job.name, "warn") end
+		working = true
+		runJob("Build", function(running)
+			local home, done = hrp().CFrame, 0
+			while #queue > 0 and running() and mode == "build" do
+				local bp = table.remove(queue, 1)
+				queued[bp] = nil
+				if bp.Parent then
+					local ok, err = fill(bp)
+					if not ok then notify(err, "error") break end
+					done += 1
+				end
+			end
+			tp(home)
+			if done > 0 then notify("Заполнено чертежей: " .. done, "ok") end
+		end)
+		table.clear(queue); table.clear(queued)
+		working = false
+	end
+	local function enqueue(bp)
+		if queued[bp] then return end
+		queued[bp] = true
+		queue[#queue + 1] = bp
+		task.spawn(work)
+	end
+
+	---------------- remove
+	local function destroy(m)
+		if not (m.Parent and permitted(m, "Destroy")) then return false end
+		PS_Destroy:FireServer(m)
+		return true
+	end
+	local function unselect()
+		for _, s in pairs(selected) do s:Destroy() end
+		table.clear(selected)
+	end
+	local function applyRemove()
+		local list = {}
+		for m in pairs(selected) do list[#list + 1] = m end
+		if #list == 0 then return notify("Ничего не выбрано", "warn") end
+		runJob("Remove", function(running)
+			local n = 0
+			for _, m in ipairs(list) do
+				if not running() or mode ~= "remove" then break end
+				if destroy(m) then n += 1 end
+				if selected[m] then selected[m]:Destroy(); selected[m] = nil end
+				task.wait(0.2)
+			end
+			notify(("Отправлено на удаление: %d/%d"):format(n, #list), n == #list and "ok" or "warn")
+		end)
+	end
+
+	---------------- toolbar (icons are 9x9 pixel art, no external assets)
+	local ICON = {
+		close = { "#.......#", ".#.....#.", "..#...#..", "...#.#...", "....#....", "...#.#...", "..#...#..", ".#.....#.", "#.......#" },
+		fill = { "..#......", "...#.....", "..###....", ".#####...", "#######.#", ".#####..#", "..###....", ".........", "#########" },
+		auto = { ".........", "......#..", ".....###.", "..#.#####", ".###.####", "#####.###", "######.##", "#########", "........." },
+		click = { "##.......", "####.....", "######...", "########.", "######...", "##.###...", "....###..", ".....###.", "........." },
+		select = { "###.#.###", "#.......#", "#.......#", ".........", "#...#...#", ".........", "#.......#", "#.......#", "###.#.###" },
+		apply = { "...###...", "#########", ".........", ".#######.", ".#.#.#.#.", ".#.#.#.#.", ".#.#.#.#.", ".#.#.#.#.", ".#######." },
+	}
+	local function paint()
+		for name, b in pairs(buttons) do b.BackgroundTransparency = name == tool and 0 or 1 end
+	end
+	local hover
+	local function setMode(new)
+		mode, tool = new, nil
+		unselect()
+		if hover then hover:Destroy(); hover = nil end
+		if gui then gui:Destroy(); gui = nil end
+		table.clear(buttons)
+		if job and (job.name == "Build" or job.name == "Remove") then job.stop = true end
+		if not new then return end
+		gui = Instance.new("ScreenGui")
+		gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "AeroBuildBar", false, 50
+		gui.Parent = gethui and gethui() or game:GetService("CoreGui")
+		local bar = Instance.new("Frame")
+		bar.AnchorPoint, bar.Position = Vector2.new(0, 0.5), UDim2.new(0, 12, 0.5, 0)
+		bar.BackgroundColor3, bar.Size, bar.AutomaticSize = Color3.fromRGB(28, 29, 38), UDim2.fromOffset(52, 0), Enum.AutomaticSize.Y
+		bar.Active = true
+		bar.Parent = gui
+		Instance.new("UICorner", bar).CornerRadius = UDim.new(0, 8)
+		local layout = Instance.new("UIListLayout", bar)
+		layout.SortOrder, layout.Padding, layout.HorizontalAlignment = Enum.SortOrder.LayoutOrder, UDim.new(0, 4), Enum.HorizontalAlignment.Center
+		local pad = Instance.new("UIPadding", bar)
+		pad.PaddingTop, pad.PaddingBottom = UDim.new(0, 6), UDim.new(0, 6)
+		local tip = Instance.new("TextLabel")
+		tip.BackgroundColor3, tip.TextColor3 = Color3.fromRGB(24, 25, 30), Color3.new(1, 1, 1)
+		tip.Font, tip.TextSize, tip.AutomaticSize, tip.Size, tip.Visible = Enum.Font.GothamMedium, 13, Enum.AutomaticSize.X, UDim2.fromOffset(0, 28), false
+		tip.Parent = gui
+		Instance.new("UICorner", tip).CornerRadius = UDim.new(0, 6)
+		local tipPad = Instance.new("UIPadding", tip)
+		tipPad.PaddingLeft, tipPad.PaddingRight = UDim.new(0, 10), UDim.new(0, 10)
+		local order = 0
+		local function line()
+			order += 1
+			local f = Instance.new("Frame")
+			f.Size, f.BorderSizePixel, f.LayoutOrder = UDim2.fromOffset(30, 1), 0, order
+			f.BackgroundColor3, f.BackgroundTransparency = Color3.new(1, 1, 1), 0.85
+			f.Parent = bar
+		end
+		local function add(name, icon, text, fn)
+			order += 1
+			local b = Instance.new("TextButton")
+			b.Text, b.AutoButtonColor, b.Size, b.LayoutOrder = "", false, UDim2.fromOffset(40, 40), order
+			b.BackgroundColor3, b.BackgroundTransparency = Color3.fromRGB(45, 90, 150), 1
+			b.Parent = bar
+			Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+			for y, row in ipairs(ICON[icon]) do
+				for x = 1, 9 do
+					if row:sub(x, x) == "#" then
+						local px = Instance.new("Frame")
+						px.Size, px.Position, px.BorderSizePixel = UDim2.fromOffset(2, 2), UDim2.fromOffset(9 + x * 2, 9 + y * 2), 0
+						px.BackgroundColor3 = Color3.fromRGB(235, 235, 240)
+						px.Parent = b
+					end
+				end
+			end
+			b.MouseEnter:Connect(function()
+				tip.Text = text
+				tip.Position = UDim2.fromOffset(bar.AbsolutePosition.X + 58, b.AbsolutePosition.Y + 6)
+				tip.Visible = true
+			end)
+			b.MouseLeave:Connect(function() tip.Visible = false end)
+			b.MouseButton1Click:Connect(fn)
+			buttons[name] = b
+		end
+		local function pick(name)
+			return function()
+				tool = tool ~= name and name or nil
+				if name == "auto" and tool then notify("Ставь чертежи: заполню сразу") end
+				paint()
+			end
+		end
+		add("close", "close", new == "build" and "Close build mode" or "Close remove mode", function()
+			local cb = onClose
+			setMode(nil)
+			if cb then cb(new) end
+		end)
+		line()
+		if new == "build" then
+			add("click", "fill", "Click to Fill", pick("click"))
+			add("auto", "auto", "Auto Fill", pick("auto"))
+		else
+			add("click", "click", "Click to Remove", pick("click"))
+			add("select", "select", "Select pieces", pick("select"))
+			line()
+			add("apply", "apply", "Apply: remove selected", function() task.spawn(applyRemove) end)
+		end
+		paint()
+	end
+
+	connect(RunService.RenderStepped, function()
+		local m = (tool == "click" or tool == "select") and not overGui() and hovered() or nil
+		if hover and hover.Adornee ~= m then hover:Destroy(); hover = nil end
+		if m and not hover then hover = box(m) end
+	end)
+	connect(UIS.InputBegan, function(input, gpe)
+		if gpe or input.UserInputType ~= Enum.UserInputType.MouseButton1 or (tool ~= "click" and tool ~= "select") or overGui() then return end
+		local m = hovered()
+		if not m then return end
+		if tool == "select" then
+			if selected[m] then selected[m]:Destroy(); selected[m] = nil else selected[m] = box(m) end
+		elseif mode == "build" then
+			enqueue(m)
+		elseif not destroy(m) then
+			notify("Нет прав на удаление", "error")
+		end
+	end)
+	connect(PM.ChildAdded, function(m)
+		if tool ~= "auto" or mode ~= "build" then return end
+		if not (m:WaitForChild("Type", 5) and m:WaitForChild("Owner", 5) and m:WaitForChild("Main", 5)) then return end
+		if tool == "auto" and eligible(m) then task.wait(0.3); enqueue(m) end
+	end)
+
+	return {
+		state = B,
+		setMode = setMode,
+		onClose = function(fn) onClose = fn end,
+		resetSelection = unselect,
+	}
+end)()
+
+---------------------------------------------------------------- slot / land / vehicle
+local function loadSlot()
+	local f = getsenv(lp.PlayerGui.LoadSaveGUI.LoadSaveClient).loadSlot
+	-- resolve upvalues by type: state string and integer slot number
+	local state, num
+	for i, v in pairs(debug.getupvalues(f)) do
+		if type(v) == "string" then state = i elseif type(v) == "number" and v == math.floor(v) then num = i end
+	end
+	if not num and tostring(debug.getupvalue(f, 9)) == "RequestLoad" then num = 8 end -- slot is nil until one is picked
+	assert(state and num, "LoadSaveClient изменился, upvalue не найдены")
+	debug.setupvalue(f, state, "SaveSlot")
+	debug.setupvalue(f, num, S.slot)
+	f() -- the game's own flow: cooldown check, plot selection, current slot update
+end
+local function forceSave()
+	local cur = lp:FindFirstChild("CurrentSaveSlot")
+	if not cur or cur.Value == -1 then return notify("Слот не загружен, сохранять нечего", "warn") end
+	local ok, err = RS.LoadSaveRequests.RequestSave:InvokeServer(cur.Value, lp)
+	notify(ok and "Сохранено" or ("Сохранение: " .. tostring(err)), ok and "ok" or "error")
+end
+local function getLand()
+	if property(lp) then return notify("Участок уже есть", "warn") end
+	local free = property(nil)
+	if not free then return notify("Свободных участков нет", "error") end
+	local PP = RS.PropertyPurchasing
+	PP.SetPropertyPurchasingValue:InvokeServer(true)
+	PP.ClientPurchasedProperty:FireServer(free, free.OriginSquare.Position)
+	PP.SetPropertyPurchasingValue:InvokeServer(false)
+	task.wait(1)
+	if property(lp) == free then tp(free.OriginSquare.Position + Vector3.new(0, 6, 0)); notify("Участок получен", "ok")
+	else notify("Сервер не выдал участок", "error") end
+end
+local function maxLand(running)
+	local p = property(lp)
+	if not p then return notify("Сначала получи участок", "warn") end
+	local o, size = p.OriginSquare, p.OriginSquare.Size.X
+	for _, ring in ipairs({ 1, 2 }) do
+		for x = -ring, ring do
+			for z = -ring, ring do
+				if math.max(math.abs(x), math.abs(z)) == ring and running() then
+					local cf = o.CFrame * CFrame.new(x * size, 0, z * size)
+					local have = false
+					for _, q in ipairs(p:GetChildren()) do
+						if q:IsA("BasePart") and (q.Position - cf.Position).Magnitude < size / 2 then have = true end
+					end
+					if not have then RS.PropertyPurchasing.ClientExpandedProperty:FireServer(p, cf); task.wait(0.4) end
+				end
+			end
+		end
+	end
+	notify("Расширение отправлено (стоит денег, без них сервер откажет)", "ok")
+end
+local vehOrig = {}
+local function applyVehicle()
+	for _, m in ipairs(workspace.PlayerModels:GetChildren()) do
+		local c = m:FindFirstChild("Configuration")
+		local ms = c and c:FindFirstChild("MaxSpeed")
+		if ms and ownedBy(m, lp) then vehOrig[ms] = vehOrig[ms] or ms.Value; ms.Value = vehOrig[ms] * S.veh end
+	end
+end
+local function flipVehicle()
+	local seat = hum() and hum().SeatPart
+	local m = seat and seat:FindFirstAncestorOfClass("Model")
+	if not m then return notify("Сядь в машину", "warn") end
+	local cf = m:GetPivot()
+	m:PivotTo(CFrame.new(cf.Position + Vector3.new(0, 3, 0)) * cf.Rotation * CFrame.Angles(0, 0, math.pi))
+end
+
+---------------------------------------------------------------- UI
+local function unload()
+	if not alive then return end
+	alive = false
+	if job then job.stop = true end
+	btools = false
+	takeBtools()
+	Build.setMode(nil)
+	while undoDelete() do end
+	for _, c in ipairs(conns) do c:Disconnect() end
+	RunService:UnbindFromRenderStep("AeroLT2Env")
+	setFly(false); setNoclip(false); walkWater(false); removeWater(false)
+	Lighting.GlobalShadows, Lighting.FogEnd, Lighting.FogStart, Lighting.ClockTime = orig.shadows, orig.fogEnd, orig.fogStart, orig.clock
+	for ms, v in pairs(vehOrig) do if ms.Parent then ms.Value = v end end
+	if hum() then hum().WalkSpeed, hum().JumpPower = 16, 50 end
+end
+
+local function addTab(name) return window:AddTab({ Name = name, Icon = ICONS[name] }) end
+local function section(tab, name) return tab:AddSection({ Name = name }) end
+local function button(sec, name, fn) return sec:AddButton({ Name = name, Callback = fn }) end
+-- одна кнопка: запуск, пока работает - Abort
+local function jobButton(sec, name, fn)
+	local b
+	b = button(sec, name, function()
+		if job and job.name == name then job.stop = true return end
+		if job then return notify("Уже выполняется: " .. job.name, "warn") end
+		b:SetText("Abort")
+		runJob(name, fn)
+		b:SetText(name)
+	end)
+end
+local function slider(sec, name, key, min, max, inc, fn)
+	sec:AddSlider({ Name = name, Min = min, Max = max, Increment = inc or 1, Default = S[key], Callback = function(v) S[key] = v; if fn then fn() end end })
+end
+local function toggle(sec, name, fn, default) return sec:AddToggle({ Name = name, Default = default, Callback = fn }) end
+
+local info = addTab("Information")
+local cr = section(info, "Credits")
+cr:AddLabel("Akiradev - https://github.com/akiradv/scriptsroblox/blob/main/scripts/lt2.lua")
+cr:AddLabel("Juice Hub (MIT) - incelsub / 0x37, One Shot, 0x12")
+cr:AddLabel("Icons - Lucide (https://lucide.dev/)")
+
+local player = addTab("Player")
+local mv = section(player, "Movement")
+slider(mv, "Walk speed", "ws", 16, 200)
+slider(mv, "Jump power", "jp", 50, 250)
+slider(mv, "Fly speed", "fs", 20, 300)
+toggle(mv, "Fly", setFly):Keybind({ Default = Enum.KeyCode.Q, Mode = "Toggle" })
+toggle(mv, "Sprint (LeftShift)", function(v) sprint = v end)
+toggle(mv, "Noclip", setNoclip)
+toggle(mv, "Infinite jump", function(v) infJump = v end)
+toggle(mv, "BTools", function(v)
+	btools = v
+	if v then giveBtools(lp:FindFirstChildOfClass("Backpack")) else takeBtools() end
+end)
+
+local world = addTab("World")
+local env = section(world, "Environment")
+local day, night
+day = toggle(env, "Always day", function(v) if v then night:Set(false); clock = 12 elseif clock == 12 then clock = nil end end)
+night = toggle(env, "Always night", function(v) if v then day:Set(false); clock = 0 elseif clock == 0 then clock = nil end end)
+toggle(env, "Remove fog", function(v) noFog = v; if not v then Lighting.FogStart, Lighting.FogEnd = orig.fogStart, orig.fogEnd end end)
+toggle(env, "Shadows", function(v) Lighting.GlobalShadows = v end, Lighting.GlobalShadows)
+button(section(world, "World"), "Bridge (soon)", function() notify("Soon") end)
+local wat = section(world, "Water")
+toggle(wat, "Walk on water", walkWater)
+toggle(wat, "Remove water", removeWater)
+
+local tl, tr = addTab("Teleport"):AddTwoColumns()
+local locNames, locMap = locations()
+section(tl, "Locations"):AddDropdown({ Name = "Location", Search = true, Options = locNames, Callback = function(n) if locMap[n] then tp(locMap[n]) end end })
+local pl = section(tr, "Players")
+local who, base
+local pdrop = pl:AddDropdown({ Name = "Player", Options = {}, Callback = function(n) who = n end })
+button(pl, "Teleport to player", function()
+	local p = who and Players:FindFirstChild(who)
+	local r = p and p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+	if r then tp(r.CFrame * CFrame.new(0, 0, 4)) else notify("Игрок недоступен", "warn") end
+end)
+local bdrop = pl:AddDropdown({ Name = "Base", Options = {}, Callback = function(n) base = n end })
+local function refreshPlayers()
+	local all, bases = {}, {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= lp then all[#all+1] = p.Name end
+		if property(p) then bases[#bases+1] = p.Name end
+	end
+	pdrop:SetOptions(all); bdrop:SetOptions(bases)
+end
+button(pl, "Teleport to base", function()
+	local p = base and Players:FindFirstChild(base)
+	local land = p and property(p)
+	if land then tp(land.OriginSquare.Position + Vector3.new(0, 8, 0)) else notify("База не найдена", "warn") end
+end)
+pl:SameLine()
+button(pl, "Refresh lists", refreshPlayers)
+refreshPlayers()
+connect(Players.PlayerAdded, refreshPlayers)
+connect(Players.PlayerRemoving, function() task.defer(refreshPlayers) end)
+
+local wl, wr = addTab("Wood"):AddTwoColumns()
+local ch = section(wl, "Chop")
+ch:AddDropdown({ Name = "Tree type", Search = true, Options = (treeClasses()), Callback = function(v) S.tree = v end })
+slider(ch, "Number of trees", "amount", 1, 20)
+jobButton(ch, "Cut & bring trees", cutAndBring)
+local logs = section(wl, "Logs")
+jobButton(logs, "Bring all logs", function(run) moveAll(myWood(true), nil, run) end)
+logs:SameLine()
+jobButton(logs, "Sell everything", function(run) moveAll(myWood(false), sellCF(), run) end)
+logs:SameLine()
+button(logs, "Mod tree (soon)", function() notify("Soon") end)
+local planks = section(wr, "Planks")
+local cutT, sellT
+cutT = toggle(planks, "1x1 cutter", function(v)
+	cutMode = v
+	if v then sellT:Set(false); notify("Кликай по своим доскам")
+	elseif job and job.name == "1x1 cutter" then job.stop = true end
+end)
+sellT = toggle(planks, "Click sell", function(v)
+	sellMode = v
+	if v then cutT:Set(false) end
+end)
+
+local bt = addTab("Build")
+local bl, brm = bt:AddTwoColumns()
+local bsec, rsec = section(bl, "Build"), section(brm, "Remove")
+local buildT, removeT
+buildT = toggle(bsec, "Build mode UI", function(v)
+	if v then removeT:Set(false, true); Build.setMode("build") else Build.setMode(nil) end
+end)
+local plankNames = { "Any" }
+for _, n in ipairs((treeClasses())) do plankNames[#plankNames + 1] = n end
+bsec:AddDropdown({ Name = "Plank", Options = plankNames, Default = "Any", Search = true, Callback = function(v) Build.state.plank = v end })
+local woodDrop = bsec:AddDropdown({ Name = "Player wood to use", Options = { lp.Name }, Default = lp.Name, Callback = function(v) Build.state.wood = v end })
+local baseDrop = bsec:AddDropdown({ Name = "Player base to build", Options = { lp.Name }, Default = lp.Name, Callback = function(v) Build.state.base = v end })
+removeT = toggle(rsec, "Remove mode UI", function(v)
+	if v then buildT:Set(false, true); Build.setMode("remove") else Build.setMode(nil) end
+end)
+local rmDrop = rsec:AddDropdown({ Name = "Player base to remove", Options = { lp.Name }, Default = lp.Name, Callback = function(v) Build.state.removeBase = v; Build.resetSelection() end })
+Build.onClose(function(m) (m == "build" and buildT or removeT):Set(false, true) end)
+local function refreshBuildLists()
+	local all, bases = {}, {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		all[#all + 1] = p.Name
+		if property(p) then bases[#bases + 1] = p.Name end
+	end
+	woodDrop:SetOptions(all); baseDrop:SetOptions(bases); rmDrop:SetOptions(bases)
+end
+button(rsec, "Refresh players", refreshBuildLists)
+refreshBuildLists()
+connect(Players.PlayerAdded, refreshBuildLists)
+connect(Players.PlayerRemoving, function() task.defer(refreshBuildLists) end)
+
+local slot = addTab("Slot")
+local bs = section(slot, "Base")
+slider(bs, "Slot", "slot", 1, 6)
+button(bs, "Load slot", function() runJob("Load slot", loadSlot) end)
+bs:SameLine()
+button(bs, "Force save", forceSave)
+local land = section(slot, "Land")
+button(land, "Get land (100$)", getLand)
+land:SameLine()
+jobButton(land, "Max land", maxLand)
+
+local it = section(addTab("AutoBuy"), "Items")
+local itemNames, itemMap = shopItems()
+local idrop = it:AddDropdown({ Name = "Select item", Search = true, Options = itemNames, Callback = function(v) S.item = itemMap[v] end })
+slider(it, "Amount", "buy", 1, 100)
+jobButton(it, "Buy", buy)
+it:SameLine()
+button(it, "Refresh items", function() itemNames, itemMap = shopItems(); idrop:SetOptions(itemNames) end)
+
+local veh = section(addTab("Vehicle"), "Vehicle")
+slider(veh, "Speed (x)", "veh", 1, 5, 0.1, applyVehicle)
+button(veh, "Flip vehicle", flipVehicle)
+
+window:SelectTab(player, true)
+return { setEnabled = function() end, destroy = unload }
+end

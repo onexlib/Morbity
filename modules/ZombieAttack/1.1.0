@@ -1,0 +1,557 @@
+return function(ctx)
+	local Players, RunService = game:GetService("Players"), game:GetService("RunService")
+	local HttpService = game:GetService("HttpService")
+	local RS = game:GetService("ReplicatedStorage")
+	local LP = Players.LocalPlayer
+	local Win = assert(ctx.Window, "Zombie Attack: ctx.Window missing (old hub)")
+	local ESP = assert(ctx.ESP, "Zombie Attack: shared esp.lua is not loaded")
+	local F = assert(ctx.Flags, "Zombie Attack: ctx.Flags missing")
+	local bind = ctx.Bind or function() end
+	local rgb = Color3.fromRGB
+
+	local CONFIG = {
+		Version = "v1.1.0",
+		WorkerHost = "https://webhook.onexlib.workers.dev",
+		Image = "https://tr.rbxcdn.com/180DAY-e5ee5f00e560dfec5a56d33095ea69ff/768/432/Image/Png/noFilter",
+		Color = 0x789132,
+		MaxUpgrade = 3,
+		Types = { "Angel", "Archangel", "Beast", "Boss", "Crystal", "Demon", "Elf", "Explosive", "Fast", "Ghost", "Ice",
+			"Lava", "Predator", "Sand", "Santa", "Slime", "Vampire", "Void Slime", "Zombie" },
+		Alias = { ["Explosive Zombie"] = "Explosive", ["Explosive Elf"] = "Explosive", ["Fast Zombie"] = "Fast",
+			["Fast Elf"] = "Fast", ["Ice Zombie"] = "Ice", ["Lava Zombie"] = "Lava", ["Predator Zombie"] = "Predator",
+			["Sand Monster"] = "Sand" },
+		Powerups = { grenadePart = "Grenade", stungrenadePart = "Stun grenade", molotovPart = "Molotov", godmodePart = "God mode" },
+		PowerupLabels = { "Grenade", "Stun grenade", "Molotov", "God mode" },
+		TargetModes = { "Nearest", "Strongest" },
+	}
+
+	local Gun = RS:WaitForChild("Gun", 10)
+	local Remotes = RS:WaitForChild("RemoteEventContainer", 10)
+	local Enemies = workspace:WaitForChild("enemies", 10)
+	assert(Gun and Remotes and Enemies, "Zombie Attack: Gun / RemoteEventContainer / enemies not found")
+	local CommE, CommF = Remotes:WaitForChild("CommunicationE"), Remotes:WaitForChild("CommunicationF")
+	local GunData = require(RS:WaitForChild("GunData"))
+	local Shop = require(RS:WaitForChild("shop_data"))
+	local Auras = RS:WaitForChild("assets"):WaitForChild("Auras")
+
+	local running, alive, noclipped = false, true, {}
+	local conns = {}
+	local function connect(sig, fn) conns[#conns + 1] = sig:Connect(ctx.Safe and ctx.Safe(fn) or fn) end
+	local function on(flag) return running and F[flag] == true end
+	local function loop(period, fn)
+		task.spawn(function()
+			while alive do
+				local ok, err = pcall(fn)
+				if not ok then warn("[ZombieAttack] " .. tostring(err)) end
+				task.wait(period)
+			end
+		end)
+	end
+	local function body()
+		local c = LP.Character
+		local hum = c and c:FindFirstChildOfClass("Humanoid")
+		local root = c and c:FindFirstChild("HumanoidRootPart")
+		if hum and root and hum.Health > 0 then return c, hum, root end
+	end
+
+	-- targets ----------------------------------------------------------------
+	local function rootOf(m)
+		return m:FindFirstChild("HumanoidRootPart") or m:FindFirstChild("Torso") or m.PrimaryPart or m:FindFirstChildWhichIsA("BasePart")
+	end
+	local function mobs()
+		local out = {}
+		local function add(folder, boss)
+			if not folder then return end
+			for _, m in ipairs(folder:GetChildren()) do
+				local hum = m:FindFirstChildOfClass("Humanoid")
+				local part = m:IsA("Model") and rootOf(m)
+				if part and hum and hum.Health > 0 then
+					local base = m.Name:gsub("^Enraged ", ""):gsub("^Tank ", "")
+					local kind = boss and "Boss" or CONFIG.Alias[base] or base
+					table.insert(out, { model = m, hum = hum, root = part, kind = kind })
+				end
+			end
+		end
+		add(Enemies, false)
+		add(workspace:FindFirstChild("BossFolder"), true)
+		return out
+	end
+
+	local target, collecting
+	local function pickTarget()
+		local _, _, root = body()
+		if not root then target = nil return end
+		local strongest = F.za_mode == "Strongest"
+		if target and target.model.Parent and target.hum.Health > 0 and target.strongest == strongest and strongest then return end
+		local best, score = nil, -math.huge
+		for _, mob in ipairs(mobs()) do
+			local s = strongest and mob.hum.MaxHealth or -(mob.root.Position - root.Position).Magnitude
+			if s > score then best, score = mob, s end
+		end
+		if best then best.strongest = strongest end
+		target = best
+	end
+
+	-- weapons / farm -----------------------------------------------------------
+	local function findGun()
+		local c, hum = body()
+		if not c then return end
+		local held = c:FindFirstChildOfClass("Tool")
+		if held and GunData[held.Name] then return held end
+		local bp = LP:FindFirstChild("Backpack")
+		if not bp then return end
+		for _, t in ipairs(bp:GetChildren()) do
+			if t:IsA("Tool") and GunData[t.Name] then
+				hum:EquipTool(t)
+				return t
+			end
+		end
+	end
+
+	local shots = 0
+	local function shoot()
+		if not (on("za_farm") and target and target.model.Parent and not collecting) then return end
+		local tool = findGun()
+		local origin = tool and tool:FindFirstChild("Origin")
+		if not origin then return end
+		local data = GunData[tool.Name]
+		local m = target.model
+		local hit = m:FindFirstChild("Head") or m:FindFirstChild("Torso") or target.root
+		local delta = hit.Position - origin.Position
+		if delta.Magnitude > data.Length or delta.Magnitude < 0.1 then return end
+		local dir = delta.Unit
+		for _ = 1, data.BulletsPerShot do
+			Gun:FireServer({ Normal = -dir, Direction = dir * data.Length, Name = tool.Name, Hit = hit,
+				Origin = origin.Position, Pos = hit.Position })
+			shots += 1
+		end
+	end
+	task.spawn(function()
+		while alive do
+			local ok, err = pcall(shoot)
+			if not ok then warn("[ZombieAttack] shoot: " .. tostring(err)) end
+			local c = LP.Character
+			local tool = c and c:FindFirstChildOfClass("Tool")
+			local data = tool and GunData[tool.Name]
+			task.wait(data and 1 / data.Firerate or 0.25)
+		end
+	end)
+	loop(0.15, function()
+		if on("za_farm") then pickTarget() else target = nil end
+	end)
+
+	local function restoreClip()
+		for part in pairs(noclipped) do
+			if part.Parent then part.CanCollide = true end
+		end
+		table.clear(noclipped)
+	end
+	local hover
+	connect(RunService.Stepped, function()
+		if not on("za_farm") then return end
+		local c = LP.Character
+		if not c then return end
+		for _, p in ipairs(c:GetChildren()) do
+			if p:IsA("BasePart") and p.CanCollide then noclipped[p] = true p.CanCollide = false end
+		end
+	end)
+	connect(RunService.Heartbeat, function(dt)
+		local _, _, root = body()
+		if not (on("za_farm") and root) or collecting then hover = nil return end
+		local goal, look
+		if target and target.model.Parent then
+			local t = target.root
+			local dist = tonumber(F.za_dist) or 6
+			local height = tonumber(F.za_height) or 8
+			goal = t.Position - t.CFrame.LookVector * dist + Vector3.yAxis * height
+			look = t.Position
+			hover = nil
+		else
+			hover = hover or root.Position
+			goal, look = hover, hover + root.CFrame.LookVector
+		end
+		local speed = tonumber(F.za_speed) or 80
+		local delta = goal - root.Position
+		local step = math.min(delta.Magnitude, speed * dt)
+		local pos = delta.Magnitude > 0.01 and root.Position + delta.Unit * step or goal
+		local flat = Vector3.new(look.X, pos.Y, look.Z)
+		root.CFrame = (flat - pos).Magnitude > 0.1 and CFrame.lookAt(pos, flat) or CFrame.new(pos)
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end)
+
+	-- shop ---------------------------------------------------------------------
+	local stats = {}
+	connect(CommE.OnClientEvent, function(kind, data)
+		if kind == "update_stats" and type(data) == "table" then
+			for k, v in pairs(data) do stats[k] = v end
+		end
+	end)
+	local function refreshStats() CommE:FireServer("request_data", true) end
+
+	local function buyNext(slot)
+		local sorted, info = Shop[slot .. "_sorted"], Shop[slot]
+		local owned, equipped = stats.owned_weps, stats.equipped and stats.equipped[slot]
+		if not (owned and equipped) then return end
+		local from = table.find(sorted, equipped) or 0
+		for i = from + 1, #sorted do
+			local name = sorted[i]
+			local item = info[name]
+			if item and item.price_cash < math.huge and not owned[name] then
+				if (stats.level or 0) >= (item.minimum_level or 0) and (stats.cash or 0) >= item.price_cash then
+					CommF:InvokeServer("BuyItem_Cash", name)
+					CommF:InvokeServer("EquipItem", name)
+					refreshStats()
+				end
+				return
+			end
+		end
+	end
+	local upgradeWait = 0
+	local function upgrade()
+		local name = stats.equipped and stats.equipped.primary
+		if not (name and stats.upgrades) or os.clock() < upgradeWait then return end
+		if (stats.upgrades[name] or 0) >= CONFIG.MaxUpgrade then return end
+		local res = CommF:InvokeServer("UpgradeGun", name)
+		if type(res) == "table" and res.status then
+			stats.upgrades = res.newStats
+		else
+			upgradeWait = os.clock() + 60
+		end
+	end
+	loop(5, function()
+		if not (on("za_buy") or on("za_upgrade")) then return end
+		refreshStats()
+		task.wait(1)
+		if on("za_buy") then buyNext("primary") buyNext("secondary") end
+		if on("za_upgrade") then upgrade() end
+	end)
+
+	-- powerups -------------------------------------------------------------------
+	local function powerups()
+		local out = {}
+		local folder = workspace:FindFirstChild("Powerups")
+		for _, p in ipairs(folder and folder:GetChildren() or {}) do
+			local part = p:FindFirstChild("Part") or p:FindFirstChildWhichIsA("BasePart", true)
+			if part then
+				local name = p.Name
+				for child, label in pairs(CONFIG.Powerups) do
+					if p:FindFirstChild(child, true) then name = label end
+				end
+				table.insert(out, { model = p, root = part, name = name })
+			end
+		end
+		return out
+	end
+	loop(0.5, function()
+		if not on("za_collect") then return end
+		local _, _, root = body()
+		local first = root and powerups()[1]
+		if not first then return end
+		collecting = true
+		local back = root.CFrame
+		local ok, err = pcall(function()
+			root.CFrame = first.root.CFrame
+			if firetouchinterest then
+				firetouchinterest(root, first.root, 0)
+				firetouchinterest(root, first.root, 1)
+			end
+			task.wait(0.25)
+			if root.Parent then root.CFrame = back end
+		end)
+		collecting = false
+		if not ok then warn("[ZombieAttack] collect: " .. tostring(err)) end
+	end)
+
+	-- ESP source (shared esp.lua) ---------------------------------------------------
+	local function espSource(add)
+		local filterType = F.za_type ~= "All" and F.za_type or nil
+		for _, mob in ipairs(mobs()) do
+			if filterType == nil or mob.kind == filterType then
+				add(mob.model, { name = mob.model.Name, color = rgb(255, 90, 90),
+					health = function() return mob.hum.Health / math.max(mob.hum.MaxHealth, 1) end })
+			end
+		end
+		if F.za_players then
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p ~= LP and p.Character then add(p.Character, { name = p.Name, color = rgb(90, 170, 255) }) end
+			end
+		end
+		for _, item in ipairs(powerups()) do
+			if F["za_pw_" .. item.name] then add(item.model, { name = item.name, color = rgb(255, 220, 80), bbox = true }) end
+		end
+	end
+
+	-- aura -------------------------------------------------------------------------
+	local aura
+	local function auraNames()
+		local out = {}
+		for _, a in ipairs(Auras:GetChildren()) do table.insert(out, a.Name) end
+		table.sort(out)
+		return out
+	end
+	local function findAura(text)
+		text = tostring(text or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+		if text == "" then return end
+		for _, a in ipairs(Auras:GetChildren()) do
+			local n = a.Name:lower()
+			if n == text or n == text .. " aura" then return a end
+		end
+	end
+	local function handles()
+		local out = {}
+		for _, root in ipairs({ LP.Character, LP:FindFirstChild("Backpack") }) do
+			if root then
+				for _, t in ipairs(root:GetChildren()) do
+					local h = t:IsA("Tool") and t:FindFirstChild("Handle")
+					if h then table.insert(out, h) end
+				end
+			end
+		end
+		return out
+	end
+	local hidden = {}
+	local function resetAura()
+		aura = nil
+		for _, h in ipairs(handles()) do
+			for _, c in ipairs(h:GetChildren()) do
+				if c:GetAttribute("OxyAura") then c:Destroy() end
+			end
+		end
+		for emitter, was in pairs(hidden) do
+			if emitter.Parent then emitter.Enabled = was end
+		end
+		table.clear(hidden)
+	end
+	local function applyAura()
+		if not aura then return end
+		for _, h in ipairs(handles()) do
+			local mine
+			for _, c in ipairs(h:GetChildren()) do
+				if c:GetAttribute("OxyAura") == aura.Name then
+					mine = true
+				elseif c:GetAttribute("OxyAura") then
+					c:Destroy()
+				elseif c:IsA("ParticleEmitter") then
+					if hidden[c] == nil then hidden[c] = c.Enabled end
+					c.Enabled = false
+				end
+			end
+			if not mine then
+				for _, src in ipairs(aura:GetChildren()) do
+					local clone = src:Clone()
+					clone:SetAttribute("OxyAura", aura.Name)
+					if clone:IsA("ParticleEmitter") then clone.Enabled = true end
+					clone.Parent = h
+				end
+			end
+		end
+	end
+	loop(0.5, function() if running then applyAura() end end)
+
+	-- webhook ------------------------------------------------------------------------
+	local send_request = ctx.HttpRequest or (syn and syn.request) or http_request or request
+	local function num(v) return v ~= nil and tostring(v) or "?" end
+	local function payload()
+		local ls = LP:FindFirstChild("leaderstats")
+		local function stat(n) local v = ls and ls:FindFirstChild(n) return num(v and v.Value) end
+		local mi = LP.PlayerGui:FindFirstChild("MainInterface")
+		local exp = mi and mi:FindFirstChild("ExpValue", true)
+		local mode = mi and mi:FindFirstChild("MenuHolder") and mi.MenuHolder:FindFirstChild("Mode")
+		local shared_ = RS:FindFirstChild("shared_game_stats")
+		local wave = shared_ and shared_:FindFirstChild("wave", true)
+		local lines = {
+			"*Level:* `" .. stat("Level") .. "`",
+			"*EXP:* `" .. num(exp and (exp:IsA("ValueBase") and exp.Value or exp.Text)) .. "`",
+			"*Cash:* `" .. stat("Cash") .. "`",
+			"*Kills:* `" .. stat("Kills") .. "`",
+			"**// About server //**",
+			"*Wave:* `" .. num(wave and wave.Value) .. "`",
+			"*Mode:* `" .. num(mode and (mode.ContentText:gsub("^Mode:%s*", ""))) .. "`",
+			"*ServerID:* `" .. game.JobId .. "`",
+			"*Players:* `" .. #Players:GetPlayers() .. "`",
+		}
+		return { embeds = { { title = "OXYGENX Hub // Zombie Attack", color = CONFIG.Color,
+			description = table.concat(lines, "\n"), image = { url = CONFIG.Image }, footer = { text = "OXYGENX ON TOP" } } } }
+	end
+	local function send(url)
+		url = tostring(url or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		local path = url:match("(/webhooks/%d+/[%w_%-]+)")
+		if not path then return false, "bad webhook URL" end
+		if not send_request then return false, "executor has no request()" end
+		local raw = HttpService:JSONEncode(payload())
+		local last
+		for _, full in ipairs({ url, CONFIG.WorkerHost .. "/dbwsender" .. path }) do
+			local ok, res = pcall(send_request, { Url = full, Method = "POST", Body = raw, Headers = { ["Content-Type"] = "application/json" } })
+			local code = ok and res and res.StatusCode
+			if code and code >= 200 and code < 300 then return true, "sent" end
+			last = code and ("HTTP " .. code) or tostring(res)
+			if code == 429 then break end
+		end
+		return false, last
+	end
+
+	-- controls -------------------------------------------------------------------------
+	local function init(flag, d) if F[flag] == nil then F[flag] = d end return F[flag] end
+	local function toggle(sec, name, flag, d, cb)
+		local t = sec:AddToggle({ Name = name, Flag = flag, Default = init(flag, d),
+			Callback = function(v) F[flag] = v if cb then cb(v) end end })
+		bind(flag, function(v) t:Set(v == true) end)
+		return t
+	end
+	local function slider(sec, name, flag, min, max, inc, d)
+		local s = sec:AddSlider({ Name = name, Flag = flag, Min = min, Max = max, Increment = inc, Default = init(flag, d),
+			Callback = function(v) F[flag] = v end })
+		bind(flag, function(v) s:Set(v) end)
+		return s
+	end
+	local function drop(sec, name, flag, options, d, search, cb)
+		init(flag, d)
+		local o = sec:AddDropdown({ Name = name, Flag = flag, Options = options, Default = F[flag], Search = search,
+			Callback = function(v) F[flag] = v if cb then cb(v) end end })
+		bind(flag, function(v) o:Set(v) end)
+		return o
+	end
+
+	-- UI (library API: categories -> tabs -> two columns -> sections) ---------------------
+	local farmCat, espCat, miscCat = Win:AddCategory("Farm"), Win:AddCategory("ESP"), Win:AddCategory("Misc")
+
+	-- Farm
+	local farmTab = farmCat:AddTab({ Name = "Main" })
+	local fl, fr = farmTab:AddTwoColumns()
+	local farmSec = fl:AddSection({ Name = "Farm" })
+	toggle(farmSec, "Enable farm", "za_farm", false, function(v) if not v then restoreClip() end end)
+	drop(farmSec, "Target", "za_mode", CONFIG.TargetModes, "Nearest")
+	slider(farmSec, "Distance (Z)", "za_dist", 0, 50, 1, 6)
+	slider(farmSec, "Height (Y)", "za_height", 0, 60, 1, 8)
+	slider(farmSec, "Fly speed", "za_speed", 10, 300, 1, 80)
+
+	local shopSec = fr:AddSection({ Name = "Weapons" })
+	toggle(shopSec, "Auto buy and equip next weapon", "za_buy", false)
+	toggle(shopSec, "Auto upgrade gun", "za_upgrade", false)
+	local pwSec = fr:AddSection({ Name = "Powerups" })
+	toggle(pwSec, "Auto collect", "za_collect", false)
+
+	-- ESP (uesp_* flags are read by the shared esp.lua)
+	local espTab = espCat:AddTab({ Name = "Main" })
+	local el, er = espTab:AddTwoColumns()
+	local st = el:AddSection({ Name = "Style" })
+	toggle(st, "Enable ESP", "uesp_enable", false)
+	slider(st, "Max distance", "uesp_max_dist", 50, 3000, 10, 1000)
+	toggle(st, "Name", "uesp_name", true)
+	toggle(st, "Distance", "uesp_distance", true)
+	local bp = toggle(st, "Box", "uesp_box", true):Dropdown()
+	if F.uesp_box_style == "Small rounding" or F.uesp_box_style == "Big rounding" then F.uesp_box_style = "Custom rounding" end
+	drop(bp, "Style", "uesp_box_style", { "No rounding", "Custom rounding", "Corners" }, "No rounding")
+	local rb = bp:AddTextbox({ Name = "Custom rounding (0-50 %)", Default = tostring(init("uesp_box_round", 20)), Width = 70,
+		Callback = function(t) local n = tonumber(t) if n then F.uesp_box_round = math.clamp(n, 0, 50) end end })
+	bind("uesp_box_round", function(v) rb:Set(tostring(v), true) end)
+	toggle(st, "Health bar", "uesp_healthbar", true)
+	toggle(st, "Skeleton", "uesp_skeleton", false)
+	local hp = toggle(st, "Highlight", "uesp_highlight", false):Dropdown()
+	toggle(hp, "Outline", "uesp_outline", true)
+	slider(hp, "Outline transparency", "uesp_outline_transp", 0, 1, 0.05, 0)
+	slider(hp, "Fill transparency", "uesp_fill_transp", 0, 1, 0.05, 0.6)
+	local tp = toggle(st, "Tracer", "uesp_tracer", false):Dropdown()
+	drop(tp, "Tracer from", "uesp_tracer_pos", { "Top", "Center", "Bottom", "Cursor" }, "Bottom")
+	local ap = toggle(st, "Arrows", "uesp_arrows", false):Dropdown()
+	slider(ap, "Arrow radius", "uesp_arrows_radius", 50, 600, 10, 200)
+	local vis = st:AddToggle({ Name = "Visible check", Flag = "uesp_visible", Default = init("uesp_visible", false),
+		Callback = function(v) F.uesp_visible = v end })
+	bind("uesp_visible", function(v) vis:Set(v == true) end)
+	init("uesp_visible_color", rgb(160, 160, 160))
+	local hc = vis:ColorPicker({ Name = "Hidden color", Default = F.uesp_visible_color, Callback = function(c) F.uesp_visible_color = c end })
+	bind("uesp_visible_color", function(v) hc:Set(v) end)
+
+	local filters = er:AddSection({ Name = "Filters" })
+	toggle(filters, "Players", "za_players", false)
+	local zombieOpts = { "All" }
+	for _, t in ipairs(CONFIG.Types) do table.insert(zombieOpts, t) end
+	drop(filters, "Zombie type", "za_type", zombieOpts, "All", true)
+	local pwEsp = er:AddSection({ Name = "Powerups" })
+	for _, label in ipairs(CONFIG.PowerupLabels) do
+		toggle(pwEsp, label, "za_pw_" .. label, false)
+	end
+
+	-- Aura
+	local auraSec = miscCat:AddTab({ Name = "Aura" }):AddSection({ Name = "Aura changer" })
+	local auBox = auraSec:AddTextbox({ Name = "Aura name", Placeholder = "Aura name" })
+	local auStatus = auraSec:AddLabel({ Text = "Aura: original", Muted = true })
+	local auDrop = auraSec:AddDropdown({ Name = "Auras", Options = auraNames(), Search = true,
+		Callback = function(v) if v then auBox:Set(v, true) end end })
+	auraSec:AddButton({ Name = "Apply", Callback = function()
+		local found = findAura(auBox:Get())
+		if not found then auStatus:Set("Aura: not found") return end
+		resetAura()
+		aura = found
+		applyAura()
+		auStatus:Set("Aura: " .. found.Name)
+	end })
+	auraSec:AddButton({ Name = "Reset to current", Callback = function()
+		resetAura()
+		auStatus:Set("Aura: original")
+	end })
+	local function refreshAuras()
+		task.defer(function() if alive then auDrop:SetOptions(auraNames()) end end)
+	end
+	connect(Auras.ChildAdded, refreshAuras)
+	connect(Auras.ChildRemoved, refreshAuras)
+
+	-- Webhook
+	local hookSec = miscCat:AddTab({ Name = "Webhook" }):AddSection({ Name = "Discord webhook" })
+	local urlBox = hookSec:AddTextbox({ Name = "Webhook URL", Placeholder = "https://discord.com/api/webhooks/..." })
+	slider(hookSec, "Interval (min)", "za_hook_min", 1, 60, 1, 1)
+	local hookStatus = hookSec:AddLabel({ Text = "Webhook: Stopped", Muted = true })
+	local hookToken, hookRunning = 0, false
+	hookSec:AddButton({ Name = "Start / End", Callback = function()
+		hookToken += 1
+		hookRunning = not hookRunning
+		if not hookRunning then hookStatus:Set("Webhook: Stopped") return end
+		local mine = hookToken
+		task.spawn(function()
+			while alive and hookToken == mine do
+				local ok, msg = send(urlBox:Get())
+				if hookToken ~= mine then return end
+				hookStatus:Set(ok and ("Webhook: sent " .. os.date("%H:%M:%S")) or ("Webhook error: " .. tostring(msg)))
+				local mins = math.max(1, tonumber(F.za_hook_min) or 1)
+				local untilTime = os.clock() + mins * 60
+				while alive and hookToken == mine and os.clock() < untilTime do task.wait(1) end
+			end
+		end)
+	end })
+
+	-- lifecycle ---------------------------------------------------------------------------
+	local function stop()
+		running = false
+		hookToken += 1
+		hookRunning = false
+		hookStatus:Set("Webhook: Stopped")
+		target, collecting, hover = nil, false, nil
+		restoreClip()
+		resetAura()
+		ESP:SetSource("zombieattack", nil)
+		ESP:SetPlayers(true)
+	end
+	local function start()
+		if running then return end
+		running = true
+		ESP:SetPlayers(false)
+		ESP:SetSource("zombieattack", espSource)
+		ESP:Start()
+		refreshStats()
+	end
+
+	return {
+		version = CONFIG.Version,
+		setEnabled = function(on_) if not alive then return end if on_ then start() else stop() end end,
+		destroy = function()
+			if not alive then return end
+			stop()
+			alive = false
+			for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+		end,
+		debug = function()
+			return { shots = shots, target = target and target.model.Name, stats = stats, mobs = #mobs(), payload = payload() }
+		end,
+	}
+end

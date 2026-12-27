@@ -1,0 +1,545 @@
+return function(ctx)
+	local Players, RunService, UIS = game:GetService("Players"), game:GetService("RunService"), game:GetService("UserInputService")
+	local RS = game:GetService("ReplicatedStorage")
+	local LP = Players.LocalPlayer
+	local Win = assert(ctx.Window, "Defusal: ctx.Window missing (old hub)")
+	local ESP = assert(ctx.ESP, "Defusal: shared esp.lua is not loaded")
+	local F = ctx.Flags
+	local bind = ctx.Bind or function() end
+	local Weapons = assert(RS:FindFirstChild("Weapons"), "Defusal: ReplicatedStorage.Weapons missing")
+	local Skins = assert(RS:FindFirstChild("Skins"), "Defusal: ReplicatedStorage.Skins missing")
+	local Gloves = RS:FindFirstChild("Gloves")
+	local rgb = Color3.fromRGB
+	local running, destroyed = false, false
+	local conns = {}
+	local function connect(sig, fn) conns[#conns + 1] = sig:Connect(ctx.Safe and ctx.Safe(fn) or fn) end
+
+	-- controls -------------------------------------------------------------
+	local function init(flag, d) if F[flag] == nil then F[flag] = d end return F[flag] end
+	local function toggle(sec, name, flag, d, color)
+		local t = sec:AddToggle({ Name = name, Flag = flag, Default = init(flag, d), Callback = function(v) F[flag] = v end })
+		bind(flag, function(v) t:Set(v == true) end)
+		if color then
+			local cf = flag .. "_col"
+			init(cf, color)
+			local p = t:ColorPicker({ Name = name, Default = F[cf], Callback = function(c) F[cf] = c end })
+			bind(cf, function(v) p:Set(v) end)
+		end
+		return t
+	end
+	local function slider(sec, name, flag, min, max, inc, d)
+		local s = sec:AddSlider({ Name = name, Flag = flag, Min = min, Max = max, Increment = inc, Default = init(flag, d), Callback = function(v) F[flag] = v end })
+		bind(flag, function(v) s:Set(v) end)
+	end
+	local function drop(sec, name, flag, options, d, search, cb)
+		init(flag, d)
+		local o = sec:AddDropdown({ Name = name, Flag = flag, Options = options, Default = F[flag], Search = search,
+			Callback = function(v) F[flag] = v if cb then cb(v) end end })
+		bind(flag, function(v) o:Set(v) if cb then cb(v) end end)
+		return o
+	end
+
+	-- UI -------------------------------------------------------------------
+	local espCat, aimCat = Win:AddCategory("ESP"), Win:AddCategory("Aim")
+	local miscCat, skinCat = Win:AddCategory("Misc"), Win:AddCategory("Skin changer")
+
+	local main = espCat:AddTab({ Name = "Main" })
+	local ml, mr = main:AddTwoColumns()
+	local st = ml:AddSection({ Name = "Style" })
+	toggle(st, "Enable ESP", "uesp_enable", false)
+	slider(st, "Max distance", "uesp_max_dist", 50, 3000, 10, 1000)
+	toggle(st, "Name", "uesp_name", true)
+	toggle(st, "Distance", "uesp_distance", true)
+	toggle(st, "Box", "uesp_box", true)
+	drop(st, "Box style", "uesp_box_style", { "No rounding", "Small rounding", "Big rounding", "Corners" }, "No rounding")
+	toggle(st, "Health bar", "uesp_healthbar", true)
+	toggle(st, "Skeleton", "uesp_skeleton", false)
+	toggle(st, "Highlight", "uesp_highlight", false)
+	toggle(st, "Outline", "uesp_outline", true)
+	slider(st, "Fill transparency", "uesp_fill_transp", 0, 1, 0.05, 0.6)
+	toggle(st, "Tracer", "uesp_tracer", false)
+	drop(st, "Tracer from", "uesp_tracer_pos", { "Top", "Center", "Bottom", "Cursor" }, "Bottom")
+	toggle(st, "Arrows", "uesp_arrows", false)
+	slider(st, "Arrow radius", "uesp_arrows_radius", 50, 600, 10, 200)
+	local vis = st:AddToggle({ Name = "Visible check", Flag = "uesp_visible", Default = init("uesp_visible", false), Callback = function(v) F.uesp_visible = v end })
+	bind("uesp_visible", function(v) vis:Set(v == true) end)
+	init("uesp_visible_color", rgb(160, 160, 160))
+	local hc = vis:ColorPicker({ Name = "Hidden color", Default = F.uesp_visible_color, Callback = function(c) F.uesp_visible_color = c end })
+	bind("uesp_visible_color", function(v) hc:Set(v) end)
+
+	local fl = mr:AddSection({ Name = "Filters" })
+	toggle(fl, "Enemies", "dfl_enemy", true, rgb(255, 85, 85))
+	toggle(fl, "Teammates", "dfl_ally", false, rgb(95, 195, 255))
+	toggle(fl, "Bots", "dfl_bots", true)
+	toggle(fl, "C4 carrier", "dfl_c4", true, rgb(255, 215, 60))
+	toggle(fl, "Weapon name", "dfl_gun", true)
+	toggle(fl, "Health", "dfl_hp", true, rgb(90, 225, 110))
+	toggle(fl, "Armor", "dfl_armor", true, rgb(90, 170, 255))
+	toggle(fl, "Weapon icons", "dfl_icons", false, rgb(255, 225, 90))
+	toggle(fl, "Utility icons", "dfl_util", false, rgb(255, 255, 255))
+
+	local world = mr:AddSection({ Name = "World" })
+	local thr = toggle(world, "Throwables / mines / pads", "dfl_thr", false, rgb(255, 150, 80))
+	local thrP = thr:Dropdown()
+	toggle(thrP, "Name", "dfl_thr_name", true)
+	toggle(thrP, "Distance", "dfl_thr_dist", true)
+	toggle(thrP, "Icon", "dfl_thr_icon", true)
+	local drp = toggle(world, "Dropped", "dfl_drop", false, rgb(200, 200, 200))
+	local dp = drp:Dropdown()
+	for _, o in ipairs({ { "Name", "name", true }, { "Distance", "dist", true }, { "Box", "box", false }, { "Tracer", "tracer", false },
+		{ "Highlight", "hl", false }, { "Arrows", "arrows", false }, { "Icon", "icon", true } }) do
+		toggle(dp, o[1], "dfl_drop_" .. o[2], o[3])
+	end
+	world:AddLabel({ Text = "RMB on Throwables / Dropped opens its settings", Muted = true })
+
+	local function aimPage(tabName, p, fovColor)
+		local tab = aimCat:AddTab({ Name = tabName })
+		local l, r = tab:AddTwoColumns()
+		local s = l:AddSection({ Name = tabName })
+		toggle(s, "Enable", p, false)
+		if type(F[p .. "_part"]) ~= "string" then F[p .. "_part"] = nil end
+		drop(s, "Part to aim", p .. "_part", { "Head", "Torso" }, "Head")
+		toggle(s, "Wall check", p .. "_wall", true)
+		toggle(s, "Team check", p .. "_team", true)
+		local t = r:AddSection({ Name = "FOV" })
+		toggle(t, "Enable FOV", p .. "_fov", true, fovColor)
+		slider(t, "FOV size", p .. "_size", 20, 1000, 5, 150)
+		return s
+	end
+	local aimSec = aimPage("Aimbot", "dfl_aim", rgb(125, 142, 64))
+	slider(aimSec, "Smoothness", "dfl_aim_smooth", 0.02, 1, 0.01, 0.25)
+	init("dfl_aim_key", "UserInputType:MouseButton2")
+	local keyNames = { ["Right mouse"] = "UserInputType:MouseButton2", ["Left mouse"] = "UserInputType:MouseButton1", ["Always"] = "", ["Left Alt"] = "KeyCode:LeftAlt", ["E"] = "KeyCode:E" }
+	local keyShown = "Right mouse"
+	for k, v in pairs(keyNames) do if v == F.dfl_aim_key then keyShown = k end end
+	drop(aimSec, "Hold key", "dfl_aim_keyname", { "Right mouse", "Left mouse", "Left Alt", "E", "Always" }, keyShown, false, function(v) F.dfl_aim_key = keyNames[v] or "" end)
+	local silSec = aimPage("Silent aim", "dfl_sil", rgb(230, 80, 80))
+	slider(silSec, "Hit chance %", "dfl_sil_chance", 1, 100, 1, 100)
+
+	local info = miscCat:AddTab({ Name = "Info" }):AddSection({ Name = "Round info" })
+	local iSide, iMode, iAlive, iC4 = info:AddLabel("Your side: -"), info:AddLabel("Mode: -"), info:AddLabel("Alive T / CT: -"), info:AddLabel("C4 carrier: -")
+
+	-- skin changer -----------------------------------------------------------
+	local function weaponInfo(n) return Weapons:FindFirstChild(n) end
+	local function typeOf(n) local w = weaponInfo(n) return w and w:GetAttribute("WeaponType") end
+	local function display(n) local w = weaponInfo(n) local d = w and w:GetAttribute("DisplayName") return d and (d .. " (" .. n .. ")") or n end
+	if type(F.dfl_skins) ~= "table" then F.dfl_skins = {} end
+	local function skinList(item)
+		local out = {}
+		local f = item and Skins:FindFirstChild(item)
+		for _, s in ipairs(f and f:GetChildren() or {}) do if s:IsA("Folder") then out[#out + 1] = s.Name end end
+		table.sort(out)
+		return out
+	end
+	local applyNow
+	local function skinPage(tabName, noun, key, items, onSet)
+		local sec = skinCat:AddTab({ Name = tabName }):AddSection({ Name = tabName })
+		local labels, byLabel, labelOf = {}, {}, {}
+		for _, n in ipairs(items) do
+			local l = display(n)
+			labels[#labels + 1], byLabel[l], labelOf[n] = l, n, l
+		end
+		table.sort(labels)
+		local skinDD
+		local function pick(label)
+			local item = byLabel[label]
+			if not skinDD then return end
+			skinDD:SetOptions(skinList(item))
+			if item and F.dfl_skins[item] then skinDD:Set(F.dfl_skins[item], true) end
+		end
+		drop(sec, noun, key .. "_pick", labels, labels[1], true, pick)
+		skinDD = sec:AddDropdown({ Name = "Skin", Flag = key .. "_skin", Options = {}, Search = true })
+		pick(F[key .. "_pick"])
+		local status
+		sec:AddButton({ Name = "Set skin", Callback = function()
+			local item, skin = byLabel[F[key .. "_pick"]], skinDD:Get()
+			if not item or not skin then status:Set("Pick " .. noun:lower() .. " and skin first") return end
+			F.dfl_skins[item] = skin
+			if onSet then onSet(item) end
+			status:Set("Saved: " .. display(item) .. " / " .. skin .. " (applies when in hands)")
+			applyNow()
+		end })
+		status = sec:AddLabel({ Text = "Client-side only", Muted = true })
+	end
+	local guns, knives, gloves = {}, {}, {}
+	for _, f in ipairs(Skins:GetChildren()) do
+		local t = typeOf(f.Name)
+		if t == "Melee" then
+			if f.Name ~= "Knife" then knives[#knives + 1] = f.Name end
+		elseif t then guns[#guns + 1] = f.Name end
+	end
+	for _, f in ipairs(Gloves and Gloves:GetChildren() or {}) do gloves[#gloves + 1] = f.Name end
+	skinPage("Weapon skins", "Weapon", "dfl_w", guns)
+	skinPage("Knife skins", "Knife", "dfl_k", knives, function(n) F.dfl_knife = n end)
+	skinPage("Glove skins", "Glove", "dfl_g", gloves, function(n) F.dfl_glove = n end)
+
+	-- game state -------------------------------------------------------------
+	local function sideOf(p) return p:GetAttribute("Team") end
+	local function playing(p) local s = sideOf(p) return s == "T" or s == "CT" end
+	local function alive(p) return p:GetAttribute("Alive") == true end
+	local function relation(h)
+		if not playing(h) then return nil end
+		if not playing(LP) then return "neutral" end
+		return sideOf(h) == sideOf(LP) and "ally" or "enemy"
+	end
+	local function gunOf(m) local g = m and m:GetAttribute("WhatGun") return type(g) == "string" and g or nil end
+	local function bots() local f = workspace:FindFirstChild("AI") return f and f:GetChildren() or {} end
+	local function each(fn)
+		for _, p in ipairs(Players:GetPlayers()) do
+			local c = p.Character
+			if p ~= LP and c and c.Parent and alive(p) then fn(p, c, p.DisplayName ~= "" and p.DisplayName or p.Name, false) end
+		end
+		for _, m in ipairs(bots()) do
+			if m:GetAttribute("Alive") == true then fn(m, m, m.Name, true) end
+		end
+	end
+	local function shown(rel, isBot)
+		if isBot and not F.dfl_bots then return false end
+		return rel == "neutral" or (rel == "enemy" and F.dfl_enemy) or (rel == "ally" and F.dfl_ally)
+	end
+	local function colorOf(rel, h, m)
+		if F.dfl_c4 and gunOf(m) == "C4" then return F.dfl_c4_col end
+		if rel == "enemy" then return F.dfl_enemy_col end
+		if rel == "ally" then return F.dfl_ally_col end
+		return sideOf(h) == "T" and rgb(255, 170, 60) or rgb(90, 160, 255)
+	end
+	-- Debris is flat: placed utility has attribute Weapon, dropped items are bare parts
+	local function worldItems(fn)
+		local d = workspace:FindFirstChild("Debris")
+		for _, i in ipairs(d and d:GetChildren() or {}) do
+			if i:IsA("BasePart") and weaponInfo(i.Name) then
+				local placed = i:GetAttribute("Weapon") ~= nil
+				if placed and F.dfl_thr then fn(i, "thr") elseif not placed and F.dfl_drop then fn(i, "drop") end
+			end
+		end
+	end
+	local function short(n) local w = weaponInfo(n) return w and w:GetAttribute("DisplayName") or n end
+
+	local function source(add)
+		each(function(h, m, name, isBot)
+			local rel = relation(h)
+			if not rel or not shown(rel, isBot) then return end
+			local function hp() return (tonumber(h:GetAttribute("Health")) or 0) / (tonumber(h:GetAttribute("MaxHealth")) or 100) end
+			add(m, { name = name, color = colorOf(rel, h, m), health = hp, info = function()
+				local lines = {}
+				if F.dfl_hp then lines[#lines + 1] = "HP " .. math.floor((tonumber(h:GetAttribute("Health")) or 0) + 0.5) end
+				local ar = tonumber(h:GetAttribute("Armor")) or 0
+				if F.dfl_armor and ar > 0 then lines[#lines + 1] = "AR " .. math.floor(ar + 0.5) .. (h:GetAttribute("Helmet") and "+H" or "") end
+				if F.dfl_gun and gunOf(m) then lines[#lines + 1] = short(gunOf(m)) end
+				if F.dfl_c4 and gunOf(m) == "C4" then lines[#lines + 1] = "[C4]" end
+				return table.concat(lines, "\n")
+			end })
+		end)
+		worldItems(function(i, kind)
+			local p = kind == "thr" and "dfl_thr" or "dfl_drop"
+			local drop_ = kind == "drop"
+			add(i, { name = short(i.Name), color = F[p .. "_col"], style = {
+				name = F[p .. "_name"] == true, distance = F[p .. "_dist"] == true,
+				box = drop_ and F.dfl_drop_box == true, tracer = drop_ and F.dfl_drop_tracer == true,
+				highlight = drop_ and F.dfl_drop_hl == true, arrows = drop_ and F.dfl_drop_arrows == true,
+				skeleton = false, visible = false, healthbar = false,
+			} })
+		end)
+	end
+
+	-- overlay: bars and icons ------------------------------------------------
+	local gui, pool, used
+	local function obj(class)
+		used[class] = (used[class] or 0) + 1
+		pool[class] = pool[class] or {}
+		local o = pool[class][used[class]]
+		if not o then
+			o = Instance.new(class)
+			o.BorderSizePixel = 0
+			if class == "ImageLabel" then o.BackgroundTransparency = 1 o.ScaleType = Enum.ScaleType.Fit end
+			o.Parent = gui
+			pool[class][used[class]] = o
+		end
+		o.Visible = true
+		return o
+	end
+	local function barAt(x, y, w, ratio, color)
+		local back = obj("Frame")
+		back.BackgroundColor3, back.Position, back.Size, back.ZIndex = Color3.new(0, 0, 0), UDim2.fromOffset(x - 1, y - 1), UDim2.fromOffset(w + 2, 5), 1
+		local fill = obj("Frame")
+		fill.BackgroundColor3, fill.Position, fill.Size, fill.ZIndex = color, UDim2.fromOffset(x, y), UDim2.fromOffset(w * math.clamp(ratio, 0, 1), 3), 2
+	end
+	local function iconAt(name, x, y, size, color, right)
+		local w = weaponInfo(name)
+		local image = w and w:GetAttribute("Killicon")
+		if not image then return false end
+		local wide = typeOf(name) == "Throwable" and size or size * 2.4
+		local o = obj("ImageLabel")
+		o.Image, o.ImageColor3, o.Size = image, color, UDim2.fromOffset(wide, size)
+		o.Position = UDim2.fromOffset(right and x - wide or x, y)
+		return true
+	end
+	local function card(cam, h, m)
+		local root = m:FindFirstChild("HumanoidRootPart")
+		if not root or (root.Position - cam.CFrame.Position).Magnitude > F.uesp_max_dist then return end
+		local top = cam:WorldToViewportPoint(root.Position + Vector3.new(0, 3, 0))
+		if top.Z <= 0 then return end
+		local bottom = cam:WorldToViewportPoint(root.Position - Vector3.new(0, 3.2, 0))
+		local hgt = math.abs(bottom.Y - top.Y)
+		local w = math.max(hgt * 0.6, 24)
+		local x = top.X - w / 2
+		if F.dfl_hp then barAt(x, top.Y - 6, w, (tonumber(h:GetAttribute("Health")) or 0) / (tonumber(h:GetAttribute("MaxHealth")) or 100), F.dfl_hp_col) end
+		local ar = tonumber(h:GetAttribute("Armor")) or 0
+		if F.dfl_armor and ar > 0 then barAt(x, bottom.Y + 3, w, ar / 100, F.dfl_armor_col) end
+		if not (F.dfl_icons or F.dfl_util) then return end
+		local size, ly, ry, held = math.clamp(hgt / 7, 10, 20), top.Y, top.Y, gunOf(m)
+		for entry in tostring(h:GetAttribute("Holster") or ""):gmatch("[^|,]+") do
+			local name = entry:match("^[^@]+")
+			local util = name and (typeOf(name) == "Throwable" or typeOf(name) == "Misc")
+			if name and util and F.dfl_util then
+				if iconAt(name, x + w + 6, ry, size, name == held and F.dfl_icons_col or F.dfl_util_col) then ry += size + 2 end
+			elseif name and not util and F.dfl_icons then
+				if iconAt(name, x - 6, ly, size, name == held and F.dfl_icons_col or Color3.new(1, 1, 1), true) then ly += size + 2 end
+			end
+		end
+	end
+	local function overlay(cam)
+		used = {}
+		if F.uesp_enable then
+			each(function(h, m, _, isBot)
+				local rel = relation(h)
+				if rel and shown(rel, isBot) then card(cam, h, m) end
+			end)
+			worldItems(function(i, kind)
+				local p = kind == "thr" and "dfl_thr" or "dfl_drop"
+				if not F[p .. "_icon"] or (i.Position - cam.CFrame.Position).Magnitude > F.uesp_max_dist then return end
+				local v = cam:WorldToViewportPoint(i.Position)
+				if v.Z > 0 then iconAt(i.Name, v.X - 12, v.Y - 40, 18, F[p .. "_col"]) end
+			end)
+		end
+		for class, list in pairs(pool) do
+			for n = (used[class] or 0) + 1, #list do list[n].Visible = false end
+		end
+	end
+
+	-- aim ---------------------------------------------------------------------
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local function canSee(cam, part, model)
+		local ignore = { cam, LP.Character, workspace:FindFirstChild("Debris") }
+		for _ = 1, 5 do
+			params.FilterDescendantsInstances = ignore
+			local hit = workspace:Raycast(cam.CFrame.Position, part.Position - cam.CFrame.Position, params)
+			if not hit or hit.Instance:IsDescendantOf(model) then return true end
+			if hit.Instance.Transparency < 0.75 and hit.Instance.CanCollide then return false end
+			ignore[#ignore + 1] = hit.Instance
+		end
+		return false
+	end
+	local function partOf(m, which)
+		local hb = m:FindFirstChild("Hitboxes")
+		local p = hb and hb:FindFirstChild(which == "Torso" and "T" or "H")
+		return p and p:IsA("BasePart") and p or m:FindFirstChild(which == "Torso" and "Torso" or "Head")
+	end
+	local function pickTarget(cam, pre)
+		local center, best, bestD = cam.ViewportSize / 2, nil, math.huge
+		each(function(h, m)
+			if not playing(h) or (F[pre .. "_team"] and sideOf(h) == sideOf(LP)) then return end
+			local part = partOf(m, F[pre .. "_part"])
+			if not part then return end
+			local sp, on = cam:WorldToViewportPoint(part.Position)
+			if not on then return end
+			local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+			if d < bestD and (not F[pre .. "_fov"] or d <= F[pre .. "_size"]) and (not F[pre .. "_wall"] or canSee(cam, part, m)) then
+				best, bestD = part, d
+			end
+		end)
+		return best
+	end
+	local function keyDown()
+		local kind, name = tostring(F.dfl_aim_key):match("^(%w+):(%w+)$")
+		if kind == "KeyCode" then return UIS:IsKeyDown(Enum.KeyCode[name]) end
+		if kind == "UserInputType" then return UIS:IsMouseButtonPressed(Enum.UserInputType[name]) end
+		return true
+	end
+	local silentEnv, silentOrig, silentFn
+	local function unhook()
+		if silentEnv and silentEnv.CalcSpread == silentFn then silentEnv.CalcSpread = silentOrig end
+		silentEnv, silentOrig, silentFn = nil, nil, nil
+	end
+	local function silentRotation()
+		if not (running and F.dfl_sil and alive(LP) and playing(LP)) or math.random() * 100 > F.dfl_sil_chance then return nil end
+		local cam = workspace.CurrentCamera
+		local part = pickTarget(cam, "dfl_sil")
+		return part and cam.CFrame.Rotation:ToObjectSpace(CFrame.lookAt(cam.CFrame.Position, part.Position).Rotation)
+	end
+	local function hook()
+		local base = LP:FindFirstChild("PlayerScripts") and LP.PlayerScripts:FindFirstChild("PlayerBase")
+		local ws = base and base:FindFirstChild("BaseWeapon")
+		local ok, env = pcall(getsenv, ws)
+		if not ok or type(env) ~= "table" or type(env.CalcSpread) ~= "function" or env.CalcSpread == silentFn then return end
+		unhook()
+		local orig = env.CalcSpread
+		silentFn = function(...)
+			local spread = orig(...)
+			local good, rot = pcall(silentRotation)
+			return good and rot or spread
+		end
+		silentEnv, silentOrig, env.CalcSpread = env, orig, silentFn
+	end
+
+	-- apply skins ---------------------------------------------------------------
+	local function ownArms()
+		local cam, c = workspace.CurrentCamera, LP.Character
+		if not (alive(LP) and c and cam and cam.CameraSubject and cam.CameraSubject:IsDescendantOf(c)) then return nil end
+		return cam:FindFirstChild("Arms"), c
+	end
+	local function paint(arms, item)
+		local skin = F.dfl_skins[item]
+		local f = skin and Skins:FindFirstChild(item)
+		f = f and f:FindFirstChild(skin)
+		if not f then return end
+		local key = item .. "/" .. skin
+		for _, v in ipairs(f:GetChildren()) do
+			local part = v:IsA("StringValue") and arms:FindFirstChild(v.Name, true)
+			if part and part:IsA("MeshPart") and part:GetAttribute("dflSkin") ~= key then
+				part.TextureID = v.Value
+				for _, old in ipairs(part:GetChildren()) do if old:IsA("SurfaceAppearance") then old:Destroy() end end
+				local pbr = f:FindFirstChild("NewPBR")
+				if pbr then pbr:Clone().Parent = part end
+				part:SetAttribute("dflSkin", key)
+			end
+		end
+	end
+	local function swapKnife(arms, held, want)
+		local cur = arms:FindFirstChild("dflKnife")
+		if cur and cur:GetAttribute("Model") == want then return end
+		if cur then cur:Destroy() end
+		local src, orig = weaponInfo(want), weaponInfo(held)
+		src, orig = src and src:FindFirstChild("Viewmodel"), orig and orig:FindFirstChild("Viewmodel")
+		local handle = arms:FindFirstChild("Handle")
+		local srcHandle = src and src:FindFirstChild("Handle")
+		if not (handle and srcHandle and orig) then return end
+		for _, p in ipairs(orig:GetDescendants()) do
+			local own = p:IsA("MeshPart") and arms:FindFirstChild(p.Name)
+			if own then own.Transparency = 1 end
+		end
+		local folder = Instance.new("Folder")
+		folder.Name = "dflKnife"
+		folder:SetAttribute("Model", want)
+		for _, p in ipairs(src:GetDescendants()) do
+			if p:IsA("MeshPart") then
+				local c = p:Clone()
+				for _, j in ipairs(c:GetChildren()) do if j:IsA("JointInstance") or j:IsA("WeldConstraint") then j:Destroy() end end
+				c.Anchored, c.CanCollide, c.CanQuery, c.Massless = false, false, false, true
+				c.CFrame = handle.CFrame * srcHandle.CFrame:ToObjectSpace(p.CFrame)
+				local w = Instance.new("Weld")
+				w.Part0, w.Part1, w.C0 = handle, c, srcHandle.CFrame:ToObjectSpace(p.CFrame)
+				w.Parent = c
+				c.Parent = folder
+			end
+		end
+		folder.Parent = arms
+	end
+	function applyNow()
+		local arms, char = ownArms()
+		if not arms then return end
+		local held = gunOf(char)
+		if held and typeOf(held) == "Melee" then
+			local want = F.dfl_knife
+			if want and want ~= held then swapKnife(arms, held, want) end
+			local folder = arms:FindFirstChild("dflKnife")
+			paint(folder or arms, folder and want or held)
+		elseif held then
+			paint(arms, held)
+		end
+		local g = F.dfl_glove
+		local vm = g and Gloves and Gloves:FindFirstChild(g)
+		vm = vm and vm:FindFirstChild("Viewmodel")
+		if vm then
+			for _, n in ipairs({ "LGlove", "RGlove" }) do
+				local dst, src = arms:FindFirstChild(n, true), vm:FindFirstChild(n)
+				if dst and src and dst:GetAttribute("dflModel") ~= g then
+					dst:ApplyMesh(src)
+					dst:SetAttribute("dflModel", g)
+					dst:SetAttribute("dflSkin", nil)
+				end
+			end
+			paint(arms, g)
+		end
+	end
+
+	-- loops ------------------------------------------------------------------------
+	local circles = {}
+	local function circle(i, cam, pre)
+		local c = circles[i]
+		if not c then return end
+		c.Visible = F[pre] == true and F[pre .. "_fov"] == true
+		c.Position, c.Radius, c.Color = cam.ViewportSize / 2, F[pre .. "_size"], F[pre .. "_fov_col"]
+	end
+	local function frame()
+		local cam = workspace.CurrentCamera
+		if not (running and cam) then return end
+		overlay(cam)
+		circle(1, cam, "dfl_aim")
+		circle(2, cam, "dfl_sil")
+		if not (F.dfl_aim and alive(LP) and playing(LP)) or UIS:GetFocusedTextBox() or Win.Visible or not keyDown() then return end
+		local part = pickTarget(cam, "dfl_aim")
+		if part then cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, part.Position), F.dfl_aim_smooth) end
+	end
+	local acc = 0
+	connect(RunService.Heartbeat, function(dt)
+		acc += dt
+		if not running or acc < 0.15 then return end
+		acc = 0
+		local t, ct, carrier = 0, 0, "-"
+		for _, p in ipairs(Players:GetPlayers()) do
+			if alive(p) then
+				if sideOf(p) == "T" then t += 1 elseif sideOf(p) == "CT" then ct += 1 end
+				if gunOf(p.Character) == "C4" then carrier = p.DisplayName end
+			end
+		end
+		local mode = workspace:FindFirstChild("Mode")
+		iSide:Set("Your side: " .. tostring(sideOf(LP) or "-"))
+		iMode:Set("Mode: " .. tostring(mode and mode.Value or "-"))
+		iAlive:Set(("Alive T / CT: %d / %d"):format(t, ct))
+		iC4:Set("C4 carrier: " .. carrier)
+		if F.dfl_sil then hook() else unhook() end
+		applyNow()
+	end)
+
+	local STEP = "morbityDefusal"
+	local function stop()
+		running = false
+		pcall(RunService.UnbindFromRenderStep, RunService, STEP)
+		unhook()
+		ESP:SetSource("defusal", nil)
+		ESP:SetPlayers(true)
+		if gui then gui:Destroy() gui = nil end
+		for _, c in pairs(circles) do pcall(function() c:Remove() end) end
+		table.clear(circles)
+	end
+	local function start()
+		if running then return end
+		running, pool, used = true, {}, {}
+		gui = Instance.new("ScreenGui")
+		gui.Name, gui.IgnoreGuiInset, gui.ResetOnSpawn = "MorbityDefusal", true, false
+		gui.Parent = gethui()
+		if Drawing then
+			for i = 1, 2 do
+				local c = Drawing.new("Circle")
+				c.Visible, c.Thickness, c.NumSides, c.Filled = false, 1, 64, false
+				circles[i] = c
+			end
+		end
+		ESP:SetPlayers(false)
+		ESP:SetSource("defusal", source)
+		ESP:Start()
+		RunService:BindToRenderStep(STEP, Enum.RenderPriority.Last.Value, ctx.Safe and ctx.Safe(frame) or frame)
+	end
+
+	return {
+		setEnabled = function(on) if destroyed then return end if on then start() else stop() end end,
+		destroy = function()
+			if destroyed then return end
+			destroyed = true
+			stop()
+			for _, c in ipairs(conns) do c:Disconnect() end
+		end,
+	}
+end

@@ -1,0 +1,409 @@
+return function(ctx)
+	local Players = ctx.Players or game:GetService("Players")
+	local RunService = ctx.RunService or game:GetService("RunService")
+	local HttpService = game:GetService("HttpService")
+	local RS = game:GetService("ReplicatedStorage")
+	local Workspace = game:GetService("Workspace")
+	local LP = ctx.LocalPlayer or Players.LocalPlayer
+	local Panel = assert(ctx.Panel or ctx.Panel1, "OxygenHub Panel is required")
+	local PanelR = ctx.Right or ctx.Panel2 or Panel
+	local MapTab = assert(ctx.AddTab and ctx.AddTab("Map"), "ZeroLine: Map tab is required")
+	local MapL, MapR = MapTab.Left, MapTab.Right
+	local F = assert(ctx.Flags, "OxygenHub Flags are required")
+	local connect = ctx.Connect or function(sig, fn) return ctx.Track and ctx.Track(sig:Connect(fn)) or sig:Connect(fn) end
+	local safe = ctx.Safe or function(fn) return fn end
+	local Log = ctx.Log or print
+	local genv = (getgenv and getgenv()) or _G
+	local CONFIG = {
+		DronesFolder = "Drones",
+		VehiclesFolder = "Vehicles",
+		BotsFolder = "Bots",
+		Gadgets = { { "Jammers", "Jammer" }, { "Beacons", "Beacon" }, { "Grenades", "Grenade" } },
+		CratesPath = { "Map", "Crates" },
+		PickupsPath = { "Map", "Pickups" },
+		AttrGun = "Gun",
+		AttrPiloting = "Piloting",
+		CamNames = { Cam1 = "Day", Cam2 = "Night", Cam3 = "Thermal" },
+		DroneTypes = {
+			FPV = { "High", Color3.fromRGB(255, 150, 50) },
+			Heavy = { "High", Color3.fromRGB(255, 60, 60) },
+			Fiber = { "High", Color3.fromRGB(255, 90, 200) },
+			Wing = { "High", Color3.fromRGB(170, 110, 255) },
+			Bomber = { "High", Color3.fromRGB(200, 40, 40) },
+			Vulture = { "High", Color3.fromRGB(255, 230, 70) },
+			Raven = { "Medium", Color3.fromRGB(60, 230, 200) },
+			Interceptor = { "Low", Color3.fromRGB(80, 140, 255) },
+			Scout = { "None", Color3.fromRGB(90, 255, 120) },
+		},
+		DangerText = { High = "DANGER", Medium = "DANGER (small)", Low = "ANTI-DRONE", None = "SAFE" },
+		DangerColor = {
+			High = Color3.fromRGB(255, 60, 60),
+			Medium = Color3.fromRGB(255, 150, 50),
+			Low = Color3.fromRGB(255, 225, 70),
+			None = Color3.fromRGB(90, 255, 120),
+		},
+		VehicleKinds = {
+			{ kind = "Tank",       label = "Tank",       match = { "tank" } },
+			{ kind = "Helicopter", label = "Helicopter", match = { "heli" } },
+			{ kind = "Truck",      label = "Army truck", match = { "truck", "kamaz" } },
+			{ kind = "Car",        label = "Car",        match = { "patrol", "car" } },
+		},
+		ConfigFile = "ZeroLine_config.json",
+	}
+	local GROUP = {
+		Player = "Player", Bot = "Bot", Drone = "Drone",
+		Tank = "Transport", Helicopter = "Transport", Car = "Transport", Truck = "Transport", Other = "Transport",
+		Crate = "Crate", Pickup = "Pickup", Jammer = "Gadget", Beacon = "Gadget", Grenade = "Gadget",
+	}
+	local DRONE_COLOR_MODES = { "Danger", "Type", "Fixed" }
+	local MAP_SHAPES = { "Square", "Circle", "Diamond" }
+	local DronesFolder = Workspace:WaitForChild(CONFIG.DronesFolder, 5)
+	local VehiclesFolder = Workspace:WaitForChild(CONFIG.VehiclesFolder, 5)
+	local BotsFolder = Workspace:WaitForChild(CONFIG.BotsFolder, 5)
+	if not (DronesFolder and VehiclesFolder and BotsFolder) then
+		error("ZeroLine module: Workspace Drones / Vehicles / Bots not found", 0)
+	end
+	local infoStats = Panel:Info("Targets :", "0 / 0")
+	local ESPLib = ctx.ESPLib
+	if not ESPLib then
+		assert(loadstring and readfile, "ESP: executor has no loadstring/readfile")
+		ESPLib = loadstring(readfile(ctx.ESPPath or "#/Morbity/esp.lua"))()
+	end
+	local espSource
+	local espHandle = ESPLib.Attach(ctx, Panel, "zeroline", function(add) if espSource then espSource(add) end end,
+		function()
+			if F.zl_hide_on_menu == false then return false end
+			if type(ctx.IsMenuOpen) == "function" then
+				local ok, v = pcall(ctx.IsMenuOpen)
+				if ok then return v == true end
+			end
+			local win = ctx.Window
+			if win then
+				if type(win.Visible) == "boolean" then return win.Visible end
+				if win.Gui then return win.Gui.Enabled == true end
+			end
+			return ctx.Gui ~= nil and ctx.Gui.Enabled == true
+		end)
+	local espSec = Panel:CollapsingHeader("ESP extras", true)
+	espSec:Toggle("Hide ESP on menu", "zl_hide_on_menu", nil, true)
+	espSec:Toggle("Health", "zl_hp", nil, true)
+	espSec:Toggle("Weapon", "zl_weapon", nil, true)
+	espSec:Toggle("Drone info", "zl_drone_info", nil, true)
+	local styleSec = PanelR:CollapsingHeader("Style & Colors", true)
+	styleSec:Dropdown("Drone color", "zl_drone_color_mode", DRONE_COLOR_MODES, { default = 0 })
+	styleSec:Color("Player color", "zl_col_Player", Color3.fromRGB(255, 85, 85))
+	styleSec:Color("Bot color", "zl_col_Bot", Color3.fromRGB(255, 150, 50))
+	styleSec:Color("Drone color", "zl_col_Drone", Color3.fromRGB(255, 220, 60))
+	styleSec:Color("Transport color", "zl_col_Transport", Color3.fromRGB(80, 200, 255))
+	styleSec:Color("Crate color", "zl_col_Crate", Color3.fromRGB(90, 255, 120))
+	styleSec:Color("Pickup color", "zl_col_Pickup", Color3.fromRGB(255, 120, 200))
+	styleSec:Color("Gadget color", "zl_col_Gadget", Color3.fromRGB(180, 100, 255))
+	local objSec = PanelR:CollapsingHeader("Objects", true)
+	for _, k in ipairs({ "Player", "Bot", "Drone", "Tank", "Helicopter", "Car", "Truck", "Other", "Crate", "Pickup", "Jammer", "Beacon", "Grenade" }) do
+		objSec:Toggle(k == "Truck" and "Army truck" or k, "zl_obj_" .. k, nil, true)
+	end
+	local mapSec = MapL:CollapsingHeader("Map (M) Markers", true)
+	mapSec:Toggle("Enable map markers", "zl_map_markers", nil, true)
+	for _, g in ipairs({ "Player", "Bot", "Drone", "Transport", "Crate", "Pickup", "Gadget" }) do
+		mapSec:Dropdown("Shape " .. g, "zl_shape_" .. g, MAP_SHAPES, { default = (g == "Player" or g == "Bot") and 1 or (g == "Drone" or g == "Gadget") and 2 or 0 })
+	end
+	local legacySec = MapR:CollapsingHeader("Legacy Config", true)
+	legacySec:Button("Import ZeroLine_config.json", function()
+		if not (isfile and readfile) then Log("filesystem unavailable") return end
+		local ok, data = pcall(function() return HttpService:JSONDecode(readfile(CONFIG.ConfigFile)) end)
+		if not ok or type(data) ~= "table" then Log("no/invalid " .. CONFIG.ConfigFile) return end
+		if type(data.Enabled) == "boolean" then F.uesp_enable = data.Enabled end
+		if type(data.MaxDistance) == "number" then F.uesp_max_dist = data.MaxDistance end
+		local cam = Workspace.CurrentCamera
+		if type(data.ArrowRadius) == "number" and cam then
+			-- old value was a fraction of the screen, the new one is pixels
+			F.uesp_arrows_radius = math.floor(data.ArrowRadius * math.min(cam.ViewportSize.X, cam.ViewportSize.Y))
+		end
+		for old, flag in pairs({ Highlight = "uesp_highlight", Name = "uesp_name", Box = "uesp_box", Distance = "uesp_distance",
+			Tracer = "uesp_tracer", Arrows = "uesp_arrows", Skeleton = "uesp_skeleton", Health = "zl_hp", Weapon = "zl_weapon", DroneInfo = "zl_drone_info" }) do
+			if type(data[old]) == "boolean" then F[flag] = data[old] end
+		end
+		if type(data.Objects) == "table" then
+			for k, v in pairs(data.Objects) do
+				if type(v) == "boolean" then F["zl_obj_" .. k] = v end
+			end
+		end
+		Log("imported " .. CONFIG.ConfigFile .. " (reopen/sync controls if needed)")
+	end)
+	local running, destroyed = false, false
+	local conns, targets = {}, {}
+	local stats = { targets = 0, drawn = 0 }
+	local function trackConn(sig, fn)
+		local c = connect(sig, fn)
+		conns[#conns + 1] = c
+		return c
+	end
+	local function removeTarget(inst)
+		local t = targets[inst]
+		if not t then return end
+		targets[inst] = nil
+		if t.mark then pcall(function() t.mark:Destroy() end) end
+	end
+	local function addTarget(inst, kind, opts)
+		if targets[inst] or not (inst:IsA("Model") or inst:IsA("BasePart")) then return end
+		targets[inst] = { inst = inst, kind = kind, group = GROUP[kind] or "Transport", opts = opts }
+	end
+	local function classifyVehicle(m)
+		local s = (m.Name .. " " .. tostring(m:GetAttribute("TargetName") or "")):lower()
+		for _, k in ipairs(CONFIG.VehicleKinds) do
+			for _, p in ipairs(k.match) do
+				if s:find(p, 1, true) then return k.kind, k.label end
+			end
+		end
+		return "Other", m.Name
+	end
+	local function alwaysAlive(inst) return function() return inst.Parent ~= nil end end
+	local function addVehicle(m)
+		if not m:IsA("Model") then return end
+		local kind, label = classifyVehicle(m)
+		addTarget(m, kind, { labelFn = function() return m:GetAttribute("TargetName") or label end, aliveFn = alwaysAlive(m) })
+	end
+	local function droneInfo(m)
+		local ty = tostring(m:GetAttribute("DroneType") or "?")
+		local def = CONFIG.DroneTypes[ty]
+		return ty, def and def[1] or "?", def and def[2]
+	end
+	local function addDrone(m)
+		if not m:IsA("Model") or m:GetAttribute("Owner") == LP.UserId then return end
+		addTarget(m, "Drone", {
+			aliveFn = alwaysAlive(m),
+			labelFn = function() return (m.Name:gsub("_Drone$", "")) .. " [" .. droneInfo(m) .. "]" end,
+			colorFn = function()
+				local mode = DRONE_COLOR_MODES[(F.zl_drone_color_mode or 0) + 1] or "Danger"
+				if mode == "Fixed" then return nil end
+				local _, danger, tcol = droneInfo(m)
+				if mode == "Type" then return tcol end
+				return CONFIG.DangerColor[danger] or Color3.fromRGB(255, 225, 70)
+			end,
+			subFn = function()
+				local _, danger = droneInfo(m)
+				local cam = CONFIG.CamNames[tostring(m:GetAttribute("CamMode"))] or tostring(m:GetAttribute("CamMode") or "?")
+				local bat, mb = m:GetAttribute("Battery"), m:GetAttribute("MaxBattery")
+				local rng, mr = m:GetAttribute("Range"), m:GetAttribute("MaxRange")
+				local parts = { cam }
+				if bat and mb and mb > 0 then parts[#parts + 1] = ("%d%%"):format(bat / mb * 100) end
+				if rng and mr then parts[#parts + 1] = ("rng %d/%d"):format(rng, mr) end
+				parts[#parts + 1] = CONFIG.DangerText[danger] or "?"
+				return table.concat(parts, " | ")
+			end,
+		})
+	end
+	local function humanoidOpts(c, hum, nameFn)
+		return {
+			labelFn = nameFn,
+			aliveFn = function() return hum.Health > 0 and c.Parent ~= nil end,
+			hpFn = function() return hum.MaxHealth > 0 and hum.Health / hum.MaxHealth or 0 end,
+			weaponFn = function() return c:GetAttribute(CONFIG.AttrGun) end,
+		}
+	end
+	local function trackPlayer(p)
+		if p == LP then return end
+		local function onChar(c)
+			if not c or destroyed then return end
+			local hum = c:WaitForChild("Humanoid", 5)
+			if not hum or destroyed then return end
+			addTarget(c, "Player", humanoidOpts(c, hum, function()
+				return p.DisplayName .. (c:GetAttribute(CONFIG.AttrPiloting) and " [PILOT]" or "")
+			end))
+		end
+		trackConn(p.CharacterAdded, function(c) task.spawn(onChar, c) end)
+		trackConn(p.CharacterRemoving, removeTarget)
+		if p.Character then task.spawn(onChar, p.Character) end
+	end
+	local function addBot(m)
+		if not m:IsA("Model") then return end
+		task.spawn(function()
+			local hum = m:WaitForChild("Humanoid", 5)
+			if hum and not destroyed then
+				addTarget(m, "Bot", humanoidOpts(m, hum, function() return tostring(m:GetAttribute("TargetName") or m.Name) end))
+			end
+		end)
+	end
+	local function prettify(s) return (s:gsub("(%l)(%u)", "%1 %2")) end
+	local function addCrate(m)
+		if m:IsA("Model") then addTarget(m, "Crate", { labelFn = function() return prettify(m.Name) end, aliveFn = alwaysAlive(m) }) end
+	end
+	local function addPickup(m)
+		if m:IsA("Model") then addTarget(m, "Pickup", { labelFn = function() return (m.Name:gsub("Display$", "")) end, aliveFn = alwaysAlive(m) }) end
+	end
+	local function addGadget(kind)
+		return function(inst)
+			addTarget(inst, kind, {
+				aliveFn = alwaysAlive(inst),
+				labelFn = function()
+					local o = inst:GetAttribute("Owner")
+					local pl = type(o) == "number" and Players:GetPlayerByUserId(o)
+					return kind .. (pl and (" (" .. pl.Name .. ")") or "")
+				end,
+			})
+		end
+	end
+	local function watch(folder, onAdd)
+		if not folder then return end
+		for _, c in ipairs(folder:GetChildren()) do onAdd(c) end
+		trackConn(folder.ChildAdded, onAdd)
+		trackConn(folder.ChildRemoved, removeTarget)
+	end
+	local function findPath(path)
+		local cur = Workspace
+		for _, n in ipairs(path) do cur = cur and cur:FindFirstChild(n) end
+		return cur
+	end
+	watch(DronesFolder, addDrone)
+	watch(VehiclesFolder, addVehicle)
+	watch(BotsFolder, addBot)
+	watch(findPath(CONFIG.CratesPath), addCrate)
+	watch(findPath(CONFIG.PickupsPath), addPickup)
+	for _, g in ipairs(CONFIG.Gadgets) do watch(Workspace:FindFirstChild(g[1]), addGadget(g[2])) end
+	for _, p in ipairs(Players:GetPlayers()) do trackPlayer(p) end
+	trackConn(Players.PlayerAdded, trackPlayer)
+	trackConn(Players.PlayerRemoving, function(p) if p.Character then removeTarget(p.Character) end end)
+	local function targetColor(t)
+		local c = t.opts.colorFn and t.opts.colorFn(t)
+		return c or F["zl_col_" .. t.group] or Color3.new(1, 1, 1)
+	end
+	espSource = function(add)
+		for inst, t in pairs(targets) do
+			local o = t.opts
+			if inst.Parent and F["zl_obj_" .. t.kind] == true and o.aliveFn() then
+				local humanoid = t.kind == "Player" or t.kind == "Bot"
+				add(inst, {
+					name = o.labelFn,
+					color = targetColor(t),
+					bbox = not humanoid,
+					health = F.zl_hp and o.hpFn or nil,
+					info = function()
+						local lines = {}
+						local w = F.zl_weapon and o.weaponFn and o.weaponFn()
+						if w then lines[#lines + 1] = tostring(w) end
+						if F.zl_drone_info and o.subFn then lines[#lines + 1] = o.subFn() end
+						return table.concat(lines, "\n")
+					end,
+				})
+			end
+		end
+	end
+	local mapLayer, mapView, mapViewAt = nil, 1088, 0
+	local function getClip()
+		local pg = LP:FindFirstChild("PlayerGui")
+		local mv = pg and pg:FindFirstChild("MapView")
+		local map = mv and mv:FindFirstChild("Map")
+		return mv, map and map:FindFirstChild("Clip")
+	end
+	local function refreshMapView()
+		if os.clock() - mapViewAt < 3 then return end
+		mapViewAt = os.clock()
+		pcall(function()
+			local sharedFolder = RS:FindFirstChild("Shared")
+			local mod = sharedFolder and sharedFolder:FindFirstChild("MapInfo")
+			if mod then
+				local MI = (genv.__flowedRequire or require)(mod)
+				mapView = MI.get(MI.current()).view or 1088
+			end
+		end)
+	end
+	local function newMarker(shape, color)
+		local f = Instance.new("Frame")
+		f.AnchorPoint, f.BorderSizePixel, f.BackgroundColor3, f.ZIndex = Vector2.new(0.5, 0.5), 0, color, 20
+		f.Size = UDim2.fromOffset(shape == "Diamond" and 9 or 10, shape == "Diamond" and 9 or 10)
+		if shape == "Circle" then
+			local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(1, 0); c.Parent = f
+		elseif shape == "Diamond" then f.Rotation = 45 end
+		local st = Instance.new("UIStroke"); st.Color, st.Thickness, st.Parent = Color3.new(0, 0, 0), 1, f
+		return f
+	end
+	local function mapOpen()
+		local mv, clip = getClip()
+		if not (running and mv and clip and mv.Enabled and F.zl_map_markers) then
+			if mapLayer then mapLayer.Visible = false end
+			return false
+		end
+		if not mapLayer or mapLayer.Parent ~= clip then
+			if mapLayer then pcall(function() mapLayer:Destroy() end) end
+			mapLayer = Instance.new("Frame")
+			mapLayer.Name, mapLayer.BackgroundTransparency, mapLayer.Size, mapLayer.ZIndex = "ZL_Markers", 1, UDim2.fromScale(1, 1), 20
+			mapLayer.Parent = clip
+			for _, t in pairs(targets) do t.mark = nil end
+		end
+		mapLayer.Visible = true
+		refreshMapView()
+		return true
+	end
+	local function updateMarker(t, show, pos)
+		if not show then
+			if t.mark then t.mark.Visible = false end
+			return
+		end
+		local shape = MAP_SHAPES[(F["zl_shape_" .. t.group] or 0) + 1] or "Square"
+		if t.markShape ~= shape or not t.mark then
+			if t.mark then pcall(function() t.mark:Destroy() end) end
+			t.mark = newMarker(shape, t.col); t.markShape = shape; t.mark.Parent = mapLayer
+		end
+		t.mark.BackgroundColor3 = t.col
+		t.mark.Position = UDim2.fromScale(
+			math.clamp((pos.X + mapView) / (mapView * 2), 0, 1),
+			math.clamp((pos.Z + mapView) / (mapView * 2), 0, 1)
+		)
+		t.mark.Visible = true
+	end
+	local function step()
+		if not running then return end
+		local cam = Workspace.CurrentCamera
+		if not cam then return end
+		local camPos = cam.CFrame.Position
+		local onMap = mapOpen()
+		local maxDist = tonumber(F.uesp_max_dist) or 1000
+		local n, inRange = 0, 0
+		for inst, t in pairs(targets) do
+			n += 1
+			if not inst.Parent then removeTarget(inst); continue end
+			local live = t.opts.aliveFn()
+			local objOn = F["zl_obj_" .. t.kind] == true
+			local pos = live and (inst:IsA("Model") and inst:GetPivot().Position or inst.Position)
+			t.col = targetColor(t)
+			if onMap then updateMarker(t, live and objOn, pos) end
+			if F.uesp_enable and live and objOn and (pos - camPos).Magnitude <= maxDist then inRange += 1 end
+		end
+		stats.targets, stats.drawn = n, inRange
+		infoStats(("%d / %d"):format(inRange, n))
+	end
+	local renderConn
+	local function hideTargets()
+		if mapLayer then mapLayer.Visible = false end
+	end
+	local function start()
+		if running or destroyed then return end
+		running = true
+		espHandle:Enable()
+		if not renderConn then
+			renderConn = connect(RunService.RenderStepped, safe(step))
+		end
+	end
+	local function stop()
+		running = false
+		if renderConn then pcall(function() renderConn:Disconnect() end); renderConn = nil end
+		espHandle:Disable()
+		hideTargets()
+	end
+	return {
+		setEnabled = function(on)
+			if destroyed then return end
+			if on then start() else stop() end
+		end,
+		destroy = function()
+			if destroyed then return end
+			stop()
+			espHandle:Destroy()
+			destroyed = true
+			for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+			table.clear(conns)
+			for m in pairs(targets) do removeTarget(m) end
+			if mapLayer then pcall(function() mapLayer:Destroy() end) end
+		end,
+	}
+end

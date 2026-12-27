@@ -1,0 +1,380 @@
+return function(ctx)
+	-- compact-ui: в Compact вкладка остаётся вкладкой, секция = боковой таб, субсекция = секция в табе
+	ctx = (function(base)
+		local win = base.Window
+		if not (win and win._compact) then
+			if not win then warn("[compact-ui] ctx.Window отсутствует, раскладка не меняется") end
+			return base
+		end
+		local main = win._defaultCategory or "Modules"
+		local tabs, sections = {}, {}
+
+		local function sidebar(category, name)
+			local key = category .. "\0" .. name
+			if not tabs[key] then
+				local previous = win._defaultCategory
+				win._defaultCategory = category -- Compact AddTab берёт категорию отсюда
+				local ok, result = pcall(base.AddTab, name)
+				win._defaultCategory = previous
+				if not ok then error(result, 0) end
+				tabs[key] = assert(result, "[compact-ui] AddTab вернул nil: " .. name)
+			end
+			return tabs[key]
+		end
+
+		local function node(resolve, header, rename)
+			return setmetatable({}, { __index = function(self, key)
+				if key == "CollapsingHeader" or key == "SubSection" then
+					return function(_, ...) return header(...) end
+				end
+				local target = resolve(key)
+				local value = target[key]
+				if type(value) ~= "function" then return value end
+				return function(_, first, ...)
+					if rename and key == "Toggle" and first == "Enable" then first = rename end
+					local result = value(target, first, ...)
+					if result == target then return self end
+					return result
+				end
+			end })
+		end
+
+		local column -- колонка Default-вкладки: её заголовки становятся боковыми табами
+
+		local function section(category, title)
+			local key = category .. "\0" .. title
+			if not sections[key] then
+				local tab, count, card = sidebar(category, title), 0, nil
+				sections[key] = node(function(method)
+					if count == 0 then count = 1 end
+					if tab.Left[method] then return tab.Left end
+					card = card or tab.Left:CollapsingHeader(title) -- метод есть только у секции
+					return card
+				end, function(...)
+					local side = (count % 2 == 0) and tab.Left or (tab.Right or tab.Left)
+					count = count + 1
+					return side:CollapsingHeader(...)
+				end, title)
+			end
+			return sections[key]
+		end
+
+		function column(category)
+			return node(function() return sidebar(category, "General").Left end,
+				function(title) return section(category, title) end)
+		end
+
+		local proxy = {
+			AddTab = function(name)
+				win:_category(name) -- порядок вкладок = порядок вызовов AddTab
+				local one = column(name)
+				return { Left = one, Right = one }
+			end,
+		}
+		local shared = column(main)
+		for _, field in ipairs({ "Panel", "Panel1", "Panel2", "Panel3", "Right", "RightCenter" }) do
+			if base[field] then proxy[field] = shared end
+		end
+		return setmetatable(proxy, { __index = base, __newindex = base })
+	end)(ctx)
+	local Players = ctx.Players or game:GetService("Players")
+	local Workspace = game:GetService("Workspace")
+	local RunService = ctx.RunService or game:GetService("RunService")
+	local UIS = ctx.UserInputService or game:GetService("UserInputService")
+	local Lighting = game:GetService("Lighting")
+	local LocalPlayer = ctx.LocalPlayer or Players.LocalPlayer
+	local Panel = assert(ctx.Panel, "flowed.cats Panel is required")
+	local PanelR = ctx.Right or Panel
+	local Log = ctx.Log or print
+	local connect = ctx.Connect or function(sig, fn) return ctx.Track and ctx.Track(sig:Connect(fn)) or sig:Connect(fn) end
+
+	local CONFIG = {
+		Enemy = { "granny", "slendrina", "spider" }, EnemyExact = { crow = true },
+		Lock = { "unlock", "escape", "maindoor" },
+		Ammo = { "ammo", "bullet", "dart" },
+		Teleports = {
+			{ "TP to main escape door", { "MainDoor", "UnlockFDR" }, Vector3.new(0, 2, -4) },
+			{ "TP to car escape", { "CarEscape", "UnlockEPC" } },
+			{ "TP to sewer hatch", { "UnlockSWK" } },
+			{ "TP to safe", { "UnlockSFK" } },
+			{ "TP to weapon cabinet", { "UnlockWPK" } },
+		},
+		ItemRemote = "InteractRemote", ItemAvailable = "InteractAvailable", ItemName = "Toolname",
+		GrabRange = 25,
+	}
+	local ACCENT = Color3.fromRGB(125, 142, 64)
+	local WATCH = {}
+	for _, t in ipairs(CONFIG.Teleports) do for _, n in ipairs(t[2]) do WATCH[n] = true end end
+
+	local S = { Running = false, Enemies = true, Items = true, Ammo = false, Locks = false, Fullbright = false, Speed = false, WalkSpeed = 24, Noclip = false, InfJump = false, ThirdPerson = false, AntiTrap = false, ReturnGrab = true, SelectedItem = "-" }
+	local Conns = {}
+	local Cand, Interact, Named = {}, {}, {}
+	local scanToken, refreshToken = 0, 0
+	local Original = { Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime, FogEnd = Lighting.FogEnd, GlobalShadows = Lighting.GlobalShadows, Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient }
+	local savedCam, savedWalk
+
+	local function char() return LocalPlayer.Character end
+	local function root() local c = char() return c and c:FindFirstChild("HumanoidRootPart") end
+	local function hum() local c = char() return c and c:FindFirstChildOfClass("Humanoid") end
+	local function position(x)
+		if not x then return end
+		if x:IsA("BasePart") then return x.Position end
+		if x:IsA("Model") then
+			local p = x.PrimaryPart or x:FindFirstChild("HumanoidRootPart") or x:FindFirstChild("Head") or x:FindFirstChildWhichIsA("BasePart", true)
+			return p and p.Position
+		end
+		if x:IsA("Tool") then local p = x:FindFirstChildWhichIsA("BasePart", true) return p and p.Position end
+	end
+	local function ignored(x)
+		local p = x
+		while p and p ~= Workspace do
+			local n = p.Name
+			if n:find("^CutsceneEnd") or n == "GRYIntro" or n == "TeddyIntro" or n:find("Prop$") then return true end
+			p = p.Parent
+		end
+		return false
+	end
+	local function hasAny(n, list) for _, s in ipairs(list) do if n:find(s, 1, true) then return true end end return false end
+	local function modelOf(x) if x:IsA("Model") or x:IsA("Tool") then return x end return x:FindFirstAncestorOfClass("Model") end
+
+	local function consider(x)
+		local name = x.Name
+		if name == CONFIG.ItemName then
+			local m = x.Parent
+			if m and not Cand[m] and not ignored(m) then Cand[m] = "item" end
+			return
+		end
+		if name == CONFIG.ItemRemote then
+			if x:IsA("RemoteEvent") and x.Parent then Interact[x.Parent] = x end
+			return
+		end
+		if WATCH[name] and (not Named[name] or not Named[name].Parent) then Named[name] = x end
+		local n = name:lower()
+		local cat
+		if hasAny(n, CONFIG.Enemy) or CONFIG.EnemyExact[n] then cat = "enemy"
+		elseif hasAny(n, CONFIG.Lock) then cat = "lock"
+		elseif hasAny(n, CONFIG.Ammo) then cat = "ammo"
+		elseif x:IsA("Tool") then cat = "item" end
+		if not cat or ignored(x) then return end
+		local m = modelOf(x)
+		if m and Cand[m] == nil then Cand[m] = cat end
+	end
+	local function forget(x)
+		Cand[x], Interact[x] = nil, nil
+		if Named[x.Name] == x then Named[x.Name] = nil end
+	end
+
+	local function wanted(cat)
+		return (cat == "enemy" and S.Enemies) or (cat == "lock" and S.Locks) or (cat == "ammo" and S.Ammo) or (cat == "item" and S.Items)
+	end
+	local function refresh()
+		for m in pairs(Cand) do
+			if not m.Parent then Cand[m] = nil end
+		end
+	end
+
+	local function bright(on)
+		if on then
+			Lighting.Brightness = 2.5 Lighting.ClockTime = 14 Lighting.FogEnd = 100000 Lighting.GlobalShadows = false
+			Lighting.Ambient = Color3.new(1, 1, 1) Lighting.OutdoorAmbient = Color3.new(1, 1, 1)
+		else
+			for k, v in pairs(Original) do pcall(function() Lighting[k] = v end) end
+		end
+	end
+
+	local function tpNamed(names, offset)
+		local r = root()
+		if not r then return end
+		for _, n in ipairs(names) do
+			local x = Named[n]
+			local p = x and x.Parent and position(x)
+			if p then r.CFrame = CFrame.new(p + (offset or Vector3.new(0, 3, 0))) return end
+		end
+		Log("[Granny] teleport target not found: " .. table.concat(names, "/"))
+	end
+	local function openNearby()
+		local r = root()
+		if not r then return end
+		for model, remote in pairs(Interact) do
+			if model.Parent and remote.Parent and not model:FindFirstChild(CONFIG.ItemName) then
+				local avail = model:FindFirstChild(CONFIG.ItemAvailable)
+				local q = position(model)
+				if avail and avail.Value and q and (r.Position - q).Magnitude <= CONFIG.GrabRange then
+					pcall(function() remote:FireServer(LocalPlayer) end)
+				end
+			end
+		end
+	end
+	local itemPicker, itemByName = nil, {}
+	local function refreshItems()
+		itemByName = {}
+		local names = {}
+		for model, remote in pairs(Interact) do
+			if model.Parent and remote.Parent then
+				local avail, tool = model:FindFirstChild(CONFIG.ItemAvailable), model:FindFirstChild(CONFIG.ItemName)
+				if avail and avail.Value and tool and position(model) then
+					local base = tostring(tool.Value)
+					if base ~= "" then
+						local name, k = base, 1
+						while itemByName[name] do k += 1 name = base .. " #" .. k end
+						itemByName[name] = model
+						names[#names + 1] = name
+					end
+				end
+			end
+		end
+		table.sort(names)
+		if #names == 0 then names = { "-" } end
+		if itemPicker then
+			itemPicker:SetOptions(names)
+			if not itemByName[S.SelectedItem] then itemPicker:Set(names[1]) S.SelectedItem = names[1] end
+		end
+	end
+	local function selectedItem() local m = itemByName[S.SelectedItem] return m and m.Parent and m or nil end
+	local function tpSelectedItem()
+		local r, item = root(), selectedItem()
+		local p = item and position(item)
+		if r and p then r.CFrame = CFrame.new(p + Vector3.new(0, 2, 0)) end
+	end
+	local function grabSelectedItem()
+		local r, item = root(), selectedItem()
+		if not r or not item then return end
+		local remote = item:FindFirstChild(CONFIG.ItemRemote)
+		local p = position(item)
+		if not remote or not p then return end
+		local saved = r.CFrame
+		r.CFrame = CFrame.new(p + Vector3.new(0, 2, 0))
+		pcall(function() remote:FireServer(LocalPlayer) end)
+		if S.ReturnGrab then task.delay(0.15, function() if r.Parent then r.CFrame = saved end end) end
+	end
+
+	local ESPLib = ctx.ESPLib
+	if not ESPLib then
+		assert(loadstring and readfile, "ESP: executor has no loadstring/readfile")
+		ESPLib = loadstring(readfile(ctx.ESPPath or "#/Morbity/esp.lua"))()
+	end
+	local espSource
+	local espHandle = ESPLib.Attach(ctx, Panel, "granny", function(add) if espSource then espSource(add) end end)
+	espSource = function(add)
+		for m, cat in pairs(Cand) do
+			if m.Parent and wanted(cat) and position(m) then add(m, { name = m.Name, color = ACCENT, bbox = true }) end
+		end
+	end
+	local visuals = Panel:CollapsingHeader("ESP filters & Visuals", true)
+	visuals:Toggle("Enemies ESP", "granny_enemies", function(v) S.Enemies = v end, S.Enemies)
+	visuals:Toggle("Items ESP", "granny_items", function(v) S.Items = v end, S.Items)
+	visuals:Toggle("Ammo ESP", "granny_ammo", function(v) S.Ammo = v end, S.Ammo)
+	visuals:Toggle("Locks & escapes ESP", "granny_locks", function(v) S.Locks = v end, S.Locks)
+	visuals:Toggle("Fullbright & clear vision", "granny_fullbright", function(v) S.Fullbright = v if S.Running then bright(v) end end, S.Fullbright)
+	local player = Panel:CollapsingHeader("Player", true)
+	player:Toggle("Custom WalkSpeed", "granny_speed", function(v)
+		S.Speed = v
+		if not v and savedWalk then local h = hum() if h then h.WalkSpeed = savedWalk end savedWalk = nil end
+	end, S.Speed)
+	player:Slider("WalkSpeed", "granny_walkspeed", 10, 60, 0, S.WalkSpeed, function(v) S.WalkSpeed = v end)
+	player:Toggle("Noclip", "granny_noclip", function(v) S.Noclip = v end, S.Noclip)
+	player:Toggle("Infinite jump", "granny_infinite_jump", function(v) S.InfJump = v end, S.InfJump)
+	player:Toggle("Third-person camera", "granny_thirdperson", function(v)
+		S.ThirdPerson = v
+		if not v and savedCam then pcall(function() LocalPlayer.CameraMode = savedCam[1] LocalPlayer.CameraMaxZoomDistance = savedCam[2] end) savedCam = nil end
+	end, S.ThirdPerson)
+	player:Toggle("Anti-trap / anti-jumpscare", "granny_antitrap", function(v) S.AntiTrap = v end, S.AntiTrap)
+
+	local actions = PanelR:CollapsingHeader("Actions", true)
+	actions:Button("Open nearby doors & drawers", openNearby)
+	local items = PanelR:CollapsingHeader("Items", true)
+	itemPicker = items:Dropdown("Item", "granny_selected_item", { "-" }, { byName = true, onSelect = function(v) S.SelectedItem = v end })
+	items:Toggle("Return after grab", "granny_return_grab", function(v) S.ReturnGrab = v end, S.ReturnGrab)
+	items:Button("Refresh items", refreshItems)
+	items:Button("TP to selected item", tpSelectedItem)
+	items:Button("Grab selected item", grabSelectedItem)
+	local teleports = PanelR:CollapsingHeader("Teleports", true)
+	for _, t in ipairs(CONFIG.Teleports) do
+		teleports:Button(t[1], function() tpNamed(t[2], t[3]) end)
+	end
+
+	local function stopRuntime()
+		scanToken += 1 refreshToken += 1
+		for _, c in ipairs(Conns) do pcall(function() c:Disconnect() end) end
+		table.clear(Conns)
+	end
+	local function startRuntime()
+		stopRuntime()
+		local function add(sig, fn) Conns[#Conns + 1] = connect(sig, fn) end
+		add(Workspace.DescendantAdded, consider)
+		add(Workspace.DescendantRemoving, forget)
+		add(UIS.JumpRequest, function()
+			if S.Running and S.InfJump then local h = hum() if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end end
+		end)
+		add(RunService.Stepped, function()
+			if S.Running and S.Noclip then
+				local c = char()
+				if c then for _, p in ipairs(c:GetDescendants()) do if p:IsA("BasePart") then p.CanCollide = false end end end
+			end
+		end)
+		add(RunService.Heartbeat, function()
+			if not S.Running then return end
+			local h = hum()
+			if S.Speed and h then
+				if savedWalk == nil then savedWalk = h.WalkSpeed end
+				h.WalkSpeed = S.WalkSpeed
+			end
+			if S.ThirdPerson then
+				if not savedCam then savedCam = { LocalPlayer.CameraMode, LocalPlayer.CameraMaxZoomDistance } end
+				LocalPlayer.CameraMode = Enum.CameraMode.Classic
+				LocalPlayer.CameraMaxZoomDistance = 40
+			end
+			if S.AntiTrap and h and h.WalkSpeed == 0 and not S.Speed then h.WalkSpeed = 10 end
+			if S.Fullbright and Lighting.Brightness ~= 2.5 then bright(true) end
+		end)
+		local st = scanToken
+		task.spawn(function()
+			local list = Workspace:GetDescendants()
+			for i, x in ipairs(list) do
+				if st ~= scanToken or not S.Running then return end
+				consider(x)
+				if i % 400 == 0 then task.wait() end
+			end
+			if st == scanToken and S.Running then refresh() refreshItems() end
+		end)
+		local rt = refreshToken
+		task.spawn(function()
+			while rt == refreshToken and S.Running do
+				refresh()
+				task.wait(0.5)
+			end
+		end)
+	end
+
+	local function restoreAll()
+		if S.Fullbright then bright(false) end
+		local h = hum()
+		if savedWalk and h then h.WalkSpeed = savedWalk end
+		savedWalk = nil
+		if savedCam then pcall(function() LocalPlayer.CameraMode = savedCam[1] LocalPlayer.CameraMaxZoomDistance = savedCam[2] end) savedCam = nil end
+	end
+
+	return {
+		setEnabled = function(on)
+			if on then
+				S.Running = true
+				if S.Fullbright then bright(true) end
+				startRuntime()
+				espHandle:Enable()
+			else
+				S.Running = false
+				espHandle:Disable()
+				stopRuntime()
+				restoreAll()
+			end
+			Log("[Granny] module " .. (on and "enabled" or "disabled"))
+		end,
+		destroy = function()
+			S.Running = false
+			espHandle:Destroy()
+			stopRuntime()
+			restoreAll()
+			table.clear(Cand) table.clear(Interact) table.clear(Named)
+		end,
+	}
+end
