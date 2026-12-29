@@ -14,7 +14,7 @@
 
 ## Loader
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/onexlib/Morbity/main/stable.lua"))()
+loadstring(game:HttpGet("https://morbity.onexlib.workers.dev/loader.lua"))()
 ```
 
 ## Сredits (modules)
